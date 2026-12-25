@@ -48,9 +48,11 @@ Full size: [CBD](docs/img/sim-cbd.jpg) · [Talanta](docs/img/sim-talanta.jpg) ·
 
 The landmark shots below are from the built-in viewer (`./view.sh`), over the same imagery. Imagery © Google; map data © OpenStreetMap contributors.
 
-![Landmarks: Kenya National Archives, Nation Centre, Britam Tower, UAP Old Mutual Tower, Parliament Buildings, Prism Tower, NCPB silos, Talanta Stadium](docs/img/gallery.jpg)
+![The CBD from the south-west](docs/img/skyline.jpg)
 
-Full size: [Archives](docs/img/archives.jpg) · [Nation Centre](docs/img/nation-centre.jpg) · [Britam](docs/img/britam.jpg) · [UAP Old Mutual](docs/img/old-mutual.jpg) · [Parliament](docs/img/parliament.jpg) · [Prism](docs/img/prism.jpg) · [NCPB silos](docs/img/silos.jpg) · [Talanta](docs/img/talanta.jpg)
+![Landmarks: Kenya National Archives, Nation Centre, Britam Tower, UAP Old Mutual Tower, Parliament Buildings, Prism Tower, NCPB silos (Silos Marker), Talanta Stadium, CBK Pension Towers, Holy Family Basilica, Khoja Mosque, Siri Guru Singh Sabha, Two Rivers Ferris wheel, Uhuru Gardens monument, Kenyatta University, Villa Rosa Kempinski](docs/img/gallery.jpg)
+
+Full size: [Kenya National Archives](docs/img/archives.jpg) · [Nation Centre](docs/img/nation-centre.jpg) · [Britam Tower](docs/img/britam.jpg) · [UAP Old Mutual Tower](docs/img/old-mutual.jpg) · [Parliament Buildings](docs/img/parliament.jpg) · [Prism Tower](docs/img/prism.jpg) · [NCPB silos (Silos Marker)](docs/img/silos.jpg) · [Talanta Stadium](docs/img/talanta.jpg) · [CBK Pension Towers](docs/img/cbk.jpg) · [Holy Family Basilica](docs/img/holy-family.jpg) · [Khoja Mosque](docs/img/khoja.jpg) · [Siri Guru Singh Sabha](docs/img/siri-guru.jpg) · [Two Rivers Ferris wheel](docs/img/eye-of-nairobi.jpg) · [Uhuru Gardens monument](docs/img/uhuru.jpg) · [Kenyatta University](docs/img/ku.jpg) · [Villa Rosa Kempinski](docs/img/kempinski.jpg)
 
 To retake them: `tools/viewer/shot.sh out.png "at=<lat>,<lon>,<height>&az=<deg>&el=<deg>&dist=<m>&clean=1" 1600,900`. `az` is the bearing from the target to the camera. `clean=1` hides the panels. `docs/img/gallery.jpg` is put together from the single shots.
 
