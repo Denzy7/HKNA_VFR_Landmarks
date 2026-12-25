@@ -29,6 +29,8 @@ FLOOR = 3.4                  # metres per level
 SINK = 4.0                   # walls extend below ground for sloping terrain
 LOD = 30000
 LOD_NEAR = 5000              # small details (balcony edges, slats, frames) only show closer than this
+LOD_MID = 12000              # objects holding only ordinary towers under 55 m
+MIN_H = 34.0                 # m: every OSM building at least this tall is modelled (~10 storeys)
 SIMPLIFY = 0.35              # m: outline vertices closer than this to a straight wall are dropped
 
 # ---------------------------------------------------------------- atlas layout
@@ -39,7 +41,7 @@ STRIP = FLOOR_PX * FLOORS_PER_STRIP
 STRIP_M = FLOORS_PER_STRIP * 3.5
 # facade colours, by style: offices get continuous window bands between piers, apartments
 # balconies, everything else punched windows
-N_STYLE = {"punch": 16, "office": 12, "resi": 12}
+N_STYLE = {"punch": 24, "office": 12, "resi": 12}
 N_PUNCH, N_GLASS = sum(N_STYLE.values()), 7
 BINS = N_PUNCH + N_GLASS               # NCPB silo elevator tower (concrete, small windows)
 # purpose-made strips for the landmarks (Atlas.special)
@@ -270,6 +272,7 @@ class Atlas:
         self.day = np.zeros((TEX, TEX, 3), np.float32)
         self.lit = np.zeros((TEX, TEX, 3), np.float32)
         self.items = []      # (key, w, h)
+        self.pre = {}        # key -> extra shrink for imagery that need not be sharp
         self.place = {}
         self.swatches = {}
 
@@ -293,9 +296,10 @@ class Atlas:
             x = y = row_h = 0
             place = {}
             ok = True
-            for key, w, h, arr in sorted(self.items, key=lambda it: -it[2]):
-                sw = 8 if arr is None else max(2, int(w * scale))
-                sh = 8 if arr is None else max(2, int(h * scale))
+            for key, w, h, arr in sorted(self.items, key=lambda it: -it[2] * self.pre.get(it[0], 1.0)):
+                k = scale * self.pre.get(key, 1.0)
+                sw = 8 if arr is None else max(2, int(w * k))
+                sh = 8 if arr is None else max(2, int(h * k))
                 if x + sw + 2 * PAD > TEX:
                     x, y, row_h = 0, y + row_h, 0
                 if y + sh + 2 * PAD > avail_h:
@@ -306,7 +310,7 @@ class Atlas:
                 row_h = max(row_h, sh + 2 * PAD)
             if ok:
                 break
-            scale *= 0.9
+            scale *= 0.97
         self.place, self.scale = place, scale
         for key, w, h, arr in self.items:
             px, py, sw, sh, _, _ = place[key]
@@ -567,13 +571,15 @@ class Mat:
             return atlas.sw_uv(self.key)
         key, (ox, oy), (sx, sy) = self.img
         gx, gy = gpx(*Ctx.lonlat(x, n))
-        return atlas.uv_px(key, gx + sx - ox, gy + sy - oy)
+        w, h = atlas.place[key][4:]             # parts standing outside the outline stay on its image
+        return atlas.uv_px(key, min(max(gx + sx - ox, 0), w), min(max(gy + sy - oy, 0), h))
 
 
 class Obj:
     def __init__(self):
         self.v, self.i, self.lights = [], [], []
         self.near_i, self.near = [], False      # triangles drawn only within LOD_NEAR
+        self.lod, self.lod_near = LOD, LOD_NEAR
 
     def vert(self, x, y, n, nx, ny, nn, u, v):
         # OBJ space: +x east, +y up, -z north
@@ -605,8 +611,8 @@ class Obj:
                 f.write(f"IDX {c}\n")
             # additive LODs (every near distance is 0): details on top of the building itself
             if self.near_i:
-                f.write(f"\nATTR_LOD 0 {LOD_NEAR}\nATTR_no_cull\nTRIS {len(self.i)} {len(self.near_i)}\n")
-            f.write(f"\nATTR_LOD 0 {LOD}\nATTR_no_cull\nTRIS 0 {len(self.i)}\n")
+                f.write(f"\nATTR_LOD 0 {self.lod_near}\nATTR_no_cull\nTRIS {len(self.i)} {len(self.near_i)}\n")
+            f.write(f"\nATTR_LOD 0 {self.lod}\nATTR_no_cull\nTRIS 0 {len(self.i)}\n")
             for l in self.lights:
                 f.write(l + "\n")
 
@@ -730,32 +736,174 @@ def pip(pt, poly):
 PLANT = (196, 194, 186)
 
 
-def roof_details(o, P, h, seed):
-    """Lift/plant room and AC units on a flat tower roof."""
+TANK, ROOF_UNIT, ROOF_TOP = (44, 46, 50), (150, 152, 150), tuple(v * 0.82 for v in PLANT)
+
+
+def trim_colours(strip):
+    """(coping, fin) colours matching a facade strip"""
+    c = PUNCH[strip][1] if strip < N_PUNCH else GLASS_C[strip - N_PUNCH] if strip < BINS else (190, 188, 182)
+    if N_PUNCH <= strip < BINS:                     # glass towers: pale metal trim
+        return mix(c, (205, 208, 210), 0.75), mix(c, (205, 208, 210), 0.45)
+    return tuple(v * 0.88 for v in c), mix(c, (245, 243, 236), 0.35)
+
+
+def inset(P, d):
+    """P shrunk by d metres, or None if that breaks it up"""
+    from shapely.geometry import Polygon
+    g = Polygon(P).buffer(-d, join_style=2).simplify(0.3)
+    if g.geom_type != "Polygon" or g.is_empty or g.area < 60:
+        return None
+    Q = list(g.exterior.coords)[:-1]
+    return Q[::-1] if area2(Q) < 0 else Q
+
+
+def slab(o, a, b, s0, s1, out, y0, y1, mat, sides=True, top=True):
+    """Box standing `out` metres proud of wall a->b between distances s0..s1 along it"""
+    L = math.hypot(b[0] - a[0], b[1] - a[1])
+    d = ((b[0] - a[0]) / L, (b[1] - a[1]) / L)
+    n = (d[1], -d[0])
+    pt = lambda s_, q: (a[0] + d[0] * s_ + n[0] * q, a[1] + d[1] * s_ + n[1] * q)
+    A, B, C, D = pt(s0, out), pt(s1, out), pt(s1, 0), pt(s0, 0)
+    face(o, [(A[0], y0, A[1]), (B[0], y0, B[1]), (B[0], y1, B[1]), (A[0], y1, A[1])], mat)
+    if sides:
+        face(o, [(D[0], y0, D[1]), (A[0], y0, A[1]), (A[0], y1, A[1]), (D[0], y1, D[1])], mat)
+        face(o, [(B[0], y0, B[1]), (C[0], y0, C[1]), (C[0], y1, C[1]), (B[0], y1, B[1])], mat)
+    if top:
+        face(o, [(A[0], y1, A[1]), (B[0], y1, B[1]), (C[0], y1, C[1]), (D[0], y1, D[1])], mat)
+
+
+def edges(P, min_len=0.0):
+    for k in range(len(P)):
+        a, b = P[k - 1], P[k]
+        L = math.hypot(b[0] - a[0], b[1] - a[1])
+        if L >= max(min_len, 0.1):
+            yield a, b, L
+
+
+def roof_details(o, P, h, seed, style="punch"):
+    """Lift/plant room, then (near) AC units, black water tanks on flats, an antenna on offices."""
     A = abs(area2(P))
     if A < 120:
         return
-    rnd = random.Random(seed)
+    rnd = random.Random(str(seed))
+    from shapely.geometry import Polygon
+    c = Polygon(P).representative_point()
     cx, cn = centroid(P)
-    wall = Mat(PLANT)
-    top = Mat(tuple(c * 0.82 for c in PLANT))
-    k = min(0.45, math.sqrt(90.0 / A) + 0.12)
-    room = [(cx + (p[0] - cx) * k, cn + (p[1] - cn) * k) for p in P]
-    solid_prism(o, room, h, h + 4.0, wall, top)
-    unit = Mat((150, 152, 150))
+    if not pip((cx, cn), P):
+        cx, cn = c.x, c.y
+    # a room square to the longest wall, not a scaled copy of an awkward outline
+    a, b, L = max(edges(P), key=lambda e: e[2])
+    d = ((b[0] - a[0]) / L, (b[1] - a[1]) / L)
+    r_ = min(math.sqrt(A) * 0.22, 6.0)
+    box_ = lambda x, n, hw, hd: [(x + d[0] * i * hw - d[1] * j * hd, n + d[1] * i * hw + d[0] * j * hd)
+                                 for i, j in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
+    room = box_(cx, cn, r_ * 1.3, r_ * 0.8)
+    if not all(pip(q, P) for q in room):
+        room = box_(cx, cn, r_ * 0.6, r_ * 0.5)
+    rise = rnd.choice((3.2, 3.8, 5.0))
+    solid_prism(o, room, h, h + rise, Mat(PLANT), Mat(ROOF_TOP))
     o.near = True
-    inner = [(cx + (p[0] - cx) * 0.8, cn + (p[1] - cn) * 0.8) for p in P]
+    inner = inset(P, 2.0) or P
     xs, ns = [p[0] for p in inner], [p[1] for p in inner]
-    placed, tries = 0, 0
-    while placed < min(6, int(A / 180) + 1) and tries < 60:
+    placed, tries, want = 0, 0, min(5, int(A / 220) + 1)
+    while placed < want and tries < 50:
         tries += 1
         px, pn = rnd.uniform(min(xs), max(xs)), rnd.uniform(min(ns), max(ns))
         if not pip((px, pn), inner) or pip((px, pn), room):
             continue
-        sq = [(px - 1.2, pn - 1.0), (px + 1.2, pn - 1.0), (px + 1.2, pn + 1.0), (px - 1.2, pn + 1.0)]
-        solid_prism(o, sq, h, h + 1.6, unit)
+        if style == "resi" and placed < 3:
+            solid_prism(o, circle(px, pn, 1.1, 6), h, h + 2.3, Mat(TANK))
+        else:
+            solid_prism(o, box_(px, pn, 1.3, 1.0), h, h + 1.5, Mat(ROOF_UNIT))
         placed += 1
+    if style == "office" and h >= 50:
+        solid_walls(o, circle(cx, cn, 0.22, 3), h + rise, h + rise + 9, Mat(ROOF_UNIT))
     o.near = False
+
+
+def tower(o, P, f, base):
+    """Ordinary flat-roofed building: facade walls, sometimes a stepped-back top, a parapet, and
+    (near) relief by style: fins on offices and glass, balcony stacks on flats, ledges on the rest."""
+    h, s, st = f["h"], f["strip"], ("glass" if f["glass"] else facade_style(f))
+    rnd = random.Random("t" + str(f["id"]))
+    roof = roof_mat(f)
+    coping, fin = (Mat(c) for c in trim_colours(s))
+    body, top_P, hb = h, P, h
+    if h >= 38 and "roof_img" not in f and abs(area2(P)) > 380 and rnd.random() < 0.5:
+        Q = inset(P, rnd.choice((2.2, 3.0)))
+        if Q and abs(area2(Q)) > 0.5 * abs(area2(P)):
+            hb = STRIP_M * math.floor((h - 5.0) / STRIP_M)
+            top_P = Q
+    u = 0.0
+    for a, b, L in edges(P):
+        u = wall_band(o, a, b, -SINK, hb, s, u, base=base)
+    flat_cap(o, P, hb, roof)
+    if top_P is not P:
+        solid_walls(o, P, hb, hb + 1.0, coping)
+        u = 0.0
+        for a, b, L in edges(top_P):
+            u = wall_band(o, a, b, hb, h, s, u)
+        flat_cap(o, top_P, h, roof)
+    crown = 2.2 if st == "glass" or (st == "office" and rnd.random() < 0.4) else 1.1
+    solid_walls(o, top_P, h, h + crown, coping)
+    if h >= 25:
+        roof_details(o, top_P, h, f["id"], st)
+    if h < 25:
+        return h
+    o.near = True
+    y0 = BASE_H if base else 0.0
+    if st in ("office", "glass"):
+        step, out, w = (7.0, 0.45, 0.7) if st == "office" else (rnd.choice((5.25, 8.75)), 0.25, 0.3)
+        for a, b, L in edges(P, 6.0):
+            n = min(8, max(1, round(L / (step if h >= 55 else step * 1.5))))
+            for k in range(n + 1):
+                c = min(max(L * k / n, w / 2), L - w / 2)
+                slab(o, a, b, c - w / 2, c + w / 2, out, y0, hb + 0.6, fin, top=False)
+    elif st == "resi":
+        for a, b, L in sorted(edges(P, 9.0), key=lambda e: -e[2])[:4 if h >= 55 else 2]:
+            n, w = (1, 5.2) if L < 17 else (2, 5.2)
+            for k in range(n):
+                c = L * (k + 0.5) / n
+                balcony_stack(o, a, b, c - w / 2, c + w / 2, 1.4, y0, hb - 0.4, s, coping)
+    else:
+        gap = rnd.choice((3, 4)) * 3.5
+        for a, b, L in edges(P, 6.0):
+            y = 7.0
+            while y < hb - 2.0:
+                slab(o, a, b, 0, L, 0.5, y - 0.25, y + 0.15, fin, sides=False)
+                y += gap
+    o.near = False
+    return h
+
+
+def balcony_stack(o, a, b, s0, s1, out, y0, y1, strip, mat):
+    """Column of balconies standing proud of the wall: facade texture in front, plain cheeks"""
+    L = math.hypot(b[0] - a[0], b[1] - a[1])
+    d = ((b[0] - a[0]) / L, (b[1] - a[1]) / L)
+    pt = lambda s_: (a[0] + d[0] * s_ + d[1] * out, a[1] + d[1] * s_ - d[0] * out)
+    A, B = pt(s0), pt(s1)
+    # whole bays, starting on a balcony bay
+    wall_band(o, A, B, y0, y1, strip, 3.5 / U_M)
+    for p, q in (((a[0] + d[0] * s0, a[1] + d[1] * s0), A), (B, (a[0] + d[0] * s1, a[1] + d[1] * s1))):
+        face(o, [(p[0], y0, p[1]), (q[0], y0, q[1]), (q[0], y1, q[1]), (p[0], y1, p[1])], mat)
+    C, D = (a[0] + d[0] * s1, a[1] + d[1] * s1), (a[0] + d[0] * s0, a[1] + d[1] * s0)
+    face(o, [(A[0], y1, A[1]), (B[0], y1, B[1]), (C[0], y1, C[1]), (D[0], y1, D[1])], mat)
+
+
+def hip_roof(o, P, h, rise, mat):
+    """Hipped roof on a four-sided plan: ridge along the longer axis"""
+    m = lambda p, q, t=0.5: (p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t)
+    d = lambda p, q: math.hypot(q[0] - p[0], q[1] - p[1])
+    if d(P[0], P[1]) < d(P[1], P[2]):
+        P = P[1:] + P[:1]                        # P0-P1 and P2-P3 are the long eaves
+    e0, e1 = m(P[3], P[0]), m(P[1], P[2])
+    t = min(0.45, 0.5 * d(P[1], P[2]) / max(d(e0, e1), 0.1))
+    r0, r1 = m(e0, e1, t), m(e0, e1, 1 - t)
+    v = lambda p, y: (p[0], y, p[1])
+    face(o, [v(P[0], h), v(P[1], h), v(r1, h + rise), v(r0, h + rise)], mat)
+    face(o, [v(P[2], h), v(P[3], h), v(r0, h + rise), v(r1, h + rise)], mat)
+    face(o, [v(P[1], h), v(P[2], h), v(r1, h + rise)], mat)
+    face(o, [v(P[3], h), v(P[0], h), v(r0, h + rise)], mat)
 
 
 # ---------------------------------------------------------------- OSM helpers
@@ -877,7 +1025,7 @@ for x in raw:
     if inner:      # its parts all start above ground: the outline is the base under them
         h = max(h or 0.0, min(inner))
         floating_bases.append(x["id"])
-    elif not h or h < 55:
+    elif not h or h < MIN_H:
         continue
     features.append(dict(id=x["id"], pts=pts, t=t, h=h, minh=minh, kind="bldg", name=t.get("name", "")))
 
@@ -957,6 +1105,83 @@ CORE_SPEC = {
     1413935255: dict(wall=(178, 166, 138), tapered=dict(taper=0.36, roof=176.0, colour=(178, 166, 138),
                                                         vglass=(62, 128, 140), mast=24.0)),
 }
+# second batch (osm_fetch "more"): worship, civic, hotels, malls, campuses; low buildings that are
+# easy to pick out from the air. Default heights where OSM has none
+MORE_SPEC = {
+    # --- worship. `extras` are parts placed by lat/lon (read off the imagery, lean-corrected):
+    # see build_extras
+    # All Saints' Cathedral: grey stone, red tiled nave and transepts
+    105268971: dict(h=7.5, wall=(150, 144, 132), extras=[
+        dict(k="gable", at=(-1.289379, 36.813459), half=30.9, wide=8.4, brg=2.1, eave=11.0, rise=6.0),
+        dict(k="gable", at=(-1.289156, 36.813498), half=21.0, wide=6.5, brg=91.5, eave=10.0, rise=5.5)]),
+    # Holy Family Basilica (photos): cream concrete, tall gabled nave and transept
+    101814681: dict(h=9.0, wall=(204, 196, 166), extras=[
+        dict(k="gable", at=(-1.287196, 36.820661), half=38.0, wide=8.5, brg=66.8, eave=17.0, rise=4.0),
+        dict(k="gable", at=(-1.287214, 36.820745), half=22.0, wide=8.5, brg=148.0, eave=16.0, rise=4.0)]),
+    1558490052: dict(wall=(176, 170, 146), campanile=(120, 114, 96)),       # its slim bell tower
+    14115494: dict(h=5.0, wall=(150, 142, 126), extras=[                    # St Andrew's (PCEA)
+        dict(k="gable", at=(-1.282726, 36.813448), half=21.2, wide=8.5, brg=167.1, eave=8.0, rise=5.0)]),
+    # Khoja Mosque (photos): dark dressed stone, 3 storeys, clock tower with a silver dome
+    125107762: dict(h=13.5, wall=(136, 124, 100), extras=[
+        dict(k="tower", at=(-1.281595, 36.821564), wide=2.3, brg=20.0, h=21.0, col=(136, 124, 100),
+             cap="dome", capcol=(200, 202, 204), clock=True)]),
+    129380490: dict(h=9.0, wall=(224, 220, 208)),                           # Jamatkhana
+    # East Africa Satsang Swaminarayan Temple (photo): cream, three tall shikhara spires
+    446049106: dict(h=11.0, wall=(228, 206, 154), extras=[
+        dict(k="spire", at=(-1.268733, 36.816231), r=3.2, y0=11.0, h=9.5, col=(214, 170, 122)),
+        dict(k="spire", at=(-1.268784, 36.816205), r=3.6, y0=11.0, h=12.0, col=(214, 170, 122)),
+        dict(k="spire", at=(-1.268835, 36.816178), r=3.2, y0=11.0, h=9.5, col=(214, 170, 122))]),
+    # Shree Kutch Satsang temple, Langata Rd: OSM's way is the whole plot, outline from the imagery
+    557003594: dict(h=14.0, wall=(206, 168, 138), outline=[
+        (-1.329805, 36.798232), (-1.329787, 36.798852), (-1.329896, 36.798861), (-1.329905, 36.79904),
+        (-1.330556, 36.799049), (-1.330565, 36.79887), (-1.330692, 36.79887), (-1.330692, 36.798259)],
+        rim_domes=dict(step=14.0, r=1.9, col=(206, 160, 130)), extras=[
+        dict(k="dome", at=(-1.330230, 36.798940), r=5.0, y0=14.0, col=(206, 160, 130))]),
+    # Siri Guru Singh Sabha: ribbed white dome 25 m across
+    21199610: dict(h=10.0, wall=(226, 218, 200), extras=[
+        dict(k="dome", at=(-1.286196, 36.828982), r=12.4, y0=10.0, rise=0.72, col=(232, 228, 214), top=(205, 165, 70)),
+        dict(k="dome", at=(-1.286381, 36.829067), r=3.1, y0=10.0, col=(232, 228, 214), top=(205, 165, 70))]),
+    # Consolata Shrine (photo): folded grey roof coming down to a low eave, open concrete bell tower
+    679226642: dict(h=3.5, wall=(134, 126, 114), extras=[
+        dict(k="peak", pts=[(-1.267295, 36.802814), (-1.267575, 36.802799), (-1.267658, 36.80292),
+                            (-1.267454, 36.803177), (-1.267219, 36.803147)], at=(-1.267377, 36.802976), y0=5.0, h=16.0),
+        dict(k="tower", at=(-1.267264, 36.803123), wide=1.9, brg=20.0, h=24.0, col=(150, 142, 128), cap="flat",
+             capcol=(150, 142, 128))]),
+    129001264: dict(h=8.0, wall=(206, 202, 192), gable=4.0),                # Jubilee Christian Church
+    1556156974: dict(h=9.0, wall=(214, 204, 184), gable=5.0),               # Nairobi Central SDA
+    262588570: dict(h=15.0, wall=(214, 198, 168)),                          # Parklands Mosque
+    # --- civic
+    106302138: dict(h=17.0, wall=(176, 168, 154)), 123614169: dict(h=16.0, wall=(224, 214, 190)),
+    1516207: dict(h=11.0, wall=(240, 238, 230)), 21500214: dict(h=12.0, wall=(190, 176, 148)),
+    123713852: dict(h=11.0, wall=(214, 204, 184)),
+    # Uhuru Gardens independence monument: three-legged white shaft, 24 m
+    369119733: dict(h=0.6, wall=(200, 192, 172), monument=dict(at=(-1.324461, 36.799597), h=24.0, col=(226, 220, 204))),
+    # --- hotels, malls, campuses (street views / photos; roofs from the imagery)
+    290323492: dict(h=29.0, wall=(204, 190, 160)), 239940264: dict(h=22.0, wall=(196, 180, 150)),
+    40925985: dict(wall=(212, 206, 192), style="office"),                   # InterContinental
+    239044333: dict(wall=(216, 172, 160), style="punch"),                   # Villa Rosa Kempinski: pink
+    # Panari Sky Centre (photo): tan podium, silver-blue glass slab
+    663146547: dict(h=17.0, wall=(196, 176, 136), extras=[
+        dict(k="slab", at=(-1.32901, 36.855931), half=36.7, wide=9.0, brg=118.8, y0=17.0, h=43.0, strip="prism",
+             col=(176, 182, 184))]),
+    238852394: dict(h=17.0, wall=(214, 196, 158)), 19282875: dict(h=18.0, wall=(222, 222, 218), strip="band"),
+    26772773: dict(h=15.0, wall=(222, 222, 218), strip="band"), 95790444: dict(h=12.0, wall=(222, 216, 200)),
+    95932150: dict(h=12.0, wall=(220, 204, 170)), 963923390: dict(h=20.0, wall=(190, 154, 130)),
+    321619732: dict(h=17.0, wall=(222, 216, 200)), 21414875: dict(h=11.0, wall=(224, 210, 178)),
+    105267056: dict(h=15.0, wall=(196, 170, 136)), 366626389: dict(h=15.0, wall=(222, 216, 200)),
+    # Kenyatta University (photos): library with a blue glass drum under a dark scalloped crown;
+    # administration with a glass entrance drum and a pointed roof
+    555718442: dict(h=16.0, wall=(222, 216, 200), extras=[
+        dict(k="drum", at=(-1.178237, 36.936502), r=19.5, y0=0.0, h=25.0, strip="podium", cone=3.0, flare=2.4,
+             col=(92, 84, 82))]),
+    515556355: dict(h=21.0, wall=(222, 214, 190), extras=[
+        dict(k="drum", at=(-1.179647, 36.93631), r=8.6, y0=0.0, h=28.0, strip="podium", cone=5.0, flare=0.5,
+             col=(150, 156, 156))]),
+    # Two Rivers: "Eye of Nairobi" Ferris wheel (51 m across, plane bearing 114 deg, from the imagery)
+    "wheel": dict(h=57.0, wall=(236, 238, 238), name="Two Rivers Ferris wheel",
+                  wheel=dict(at=(-1.208391, 36.796609), r=25.5, hub=31.0, brg=113.8, col=(236, 238, 238), leg=(178, 40, 36))),
+}
+CORE_SPEC.update({k: v for k, v in MORE_SPEC.items() if k not in CORE_SPEC})
 # ABC Place: the OSM outline (12 levels) is the whole tower complex; the two towers are cut
 # out of it with boxes read off the imagery (lean-corrected), the rest is the dark glass podium.
 # Salmon-pink towers with full-height dark blue glass bands; the taller north tower carries
@@ -1079,6 +1304,34 @@ if os.path.exists(f"{OSM}/westlands.json"):
                 f["name"], f["rel_name"] = "", CORE_SPEC[x["id"]]["name"]
             features.append(f)
 
+if os.path.exists(f"{OSM}/more.json"):
+    seen = {f["id"] for f in features}
+    done = [Polygon(f["pts"]).buffer(0) for f in features if f["kind"] in ("part", "bldg", "britam")]
+    for x in json.load(open(f"{OSM}/more.json"))["elements"]:
+        if x["id"] not in MORE_SPEC or x["id"] in seen or x["type"] == "node":
+            continue
+        mem = x.get("members")
+        own = CORE_SPEC[x["id"]].get("outline")
+        rings = [[(lo, la) for la, lo in own]] if own else [ring(x["geometry"])] if not mem else \
+            [ring(m["geometry"]) for m in mem if m.get("role") == "outer" and m.get("geometry")]
+        holes = [ring(m["geometry"]) for m in mem or [] if m.get("role") == "inner" and m.get("geometry")]
+        for k, pts in enumerate(r for r in rings if len(r) > 3):
+            f = core_feature(x["id"], pts, x["tags"], [r for r in holes if pip(centroid(r), pts)])
+            if k:                     # further outer rings of a relation: same look, own id
+                f["id"] = f"{x['id']}_{k}"
+                WALL_FIX.update({f["id"]: f["spec"]["wall"]} if "wall" in f["spec"] else {})
+            f["rel_name"], f["name"] = f["spec"].get("name") or x["tags"].get("name", ""), ""
+            g = Polygon(pts).buffer(0)
+            if any(g.intersection(d).area > 0.3 * min(g.area, d.area) for d in done):
+                print(f"  {f['rel_name']}: already modelled, skipped")
+                continue
+            features.append(f)
+    la, lo = CORE_SPEC["wheel"]["wheel"]["at"]
+    d_ = 6.0 / M_LAT
+    f = core_feature("wheel", [(lo - d_, la - d_), (lo + d_, la - d_), (lo + d_, la + d_), (lo - d_, la + d_)], {})
+    f["rel_name"] = CORE_SPEC["wheel"]["name"]
+    features.append(f)
+
 
 # ---------------------------------------------------------------- core landmark details
 GOLD, SILVER, MOSQUE_GREEN = (205, 165, 70), (196, 198, 200), (38, 120, 72)
@@ -1109,6 +1362,12 @@ def DETAIL_COLOURS():
             cs.add(tuple(sp["bunge"]["roof"]))
         if "flare" in sp:
             cs |= {tuple(sp["flare"][3]), (70, 74, 78)}
+        for e in sp.get("extras", []):
+            cs |= {tuple(e[k]) for k in ("col", "capcol", "top") if k in e}
+        if "campanile" in sp:
+            cs.add(tuple(sp["campanile"]))
+        for k in ("rim_domes", "monument", "wheel"):
+            cs |= {tuple(sp[k][c]) for c in ("col", "leg") if c in sp.get(k, {})}
     cs |= {tuple(c) for c in WALL_FIX.values()}
     cs |= {TALANTA_SKIN, TALANTA_SEATS, TALANTA_FASCIA}
     return sorted(cs)
@@ -1262,17 +1521,11 @@ def gable_roof(o, P, h, rise, wall, roof):
     ov = 0.5
     x0, x1, y0, y1 = x0 - ov, x1 + ov, y0 - ov, y1 + ov
     ym = (y0 + y1) / 2
-    for (va, vb) in ((y0, ym), (y1, ym)):
-        A, B, C, D = W(x0, va), W(x1, va), W(x1, vb), W(x0, vb)
-        ids = [o.vert(A[0], h, A[1], 0, 1, 0, *roof.uv(*A)), o.vert(B[0], h, B[1], 0, 1, 0, *roof.uv(*B)),
-               o.vert(C[0], h + rise, C[1], 0, 1, 0, *roof.uv(*C)), o.vert(D[0], h + rise, D[1], 0, 1, 0, *roof.uv(*D))]
-        o.quad(*ids)          # objects are ATTR_no_cull, so winding doesn't matter
-    us, vs = wall.uv(0, 0)
-    for xx in (x0 + ov, x1 - ov):
-        A, B, C = W(xx, y0 + ov), W(xx, y1 - ov), W(xx, ym)
-        i = [o.vert(A[0], h, A[1], 0, 0, 1, us, vs), o.vert(B[0], h, B[1], 0, 0, 1, us, vs),
-             o.vert(C[0], h + rise, C[1], 0, 0, 1, us, vs)]
-        o.tri(*i)
+    v3 = lambda p, y: (p[0], y, p[1])
+    face(o, [v3(W(x0, y0), h), v3(W(x1, y0), h), v3(W(x1, ym), h + rise), v3(W(x0, ym), h + rise)], roof)
+    face(o, [v3(W(x1, y1), h), v3(W(x0, y1), h), v3(W(x0, ym), h + rise), v3(W(x1, ym), h + rise)], roof)
+    face(o, [v3(W(x1 - ov, y0 + ov), h), v3(W(x1 - ov, y1 - ov), h), v3(W(x1 - ov, ym), h + rise)], wall)
+    face(o, [v3(W(x0 + ov, y1 - ov), h), v3(W(x0 + ov, y0 + ov), h), v3(W(x0 + ov, ym), h + rise)], wall)
     return h + rise
 
 
@@ -1726,6 +1979,151 @@ def _notched(P, k):
     return hull.distance(m) > 1.0 or any(hull.distance(Point(p)) > 1.5 for p in (a, b))
 
 
+def spire(o, cx, cn, r, y0, h, mat):
+    """Temple shikhara: curved eight-sided spire with a finial"""
+    prof = [(0.0, 1.0), (0.25, 0.92), (0.5, 0.72), (0.75, 0.42), (0.92, 0.17)]
+    for (t0, r0), (t1, r1) in zip(prof, prof[1:]):
+        A, B = circle(cx, cn, r * r0, 8), circle(cx, cn, r * r1, 8)
+        for k in range(8):
+            face(o, [(A[k - 1][0], y0 + h * t0, A[k - 1][1]), (A[k][0], y0 + h * t0, A[k][1]),
+                     (B[k][0], y0 + h * t1, B[k][1]), (B[k - 1][0], y0 + h * t1, B[k - 1][1])], mat)
+    solid_prism(o, circle(cx, cn, r * 0.24, 6), y0 + h * 0.92, y0 + h * 0.96, mat)
+    apex_roof(o, circle(cx, cn, r * 0.12, 4), y0 + h * 0.96, y0 + h * 1.08, Mat(GOLD))
+
+
+def build_extras(o, items, top, roof, wall, strip):
+    """Landmark parts placed by lat/lon in Ctx's frame (CORE_SPEC `extras`); returns the new top"""
+    for e in items:
+        cx, cn = loc(*e["at"])
+        k = e["k"]
+        if k in ("gable", "slab", "tower"):
+            br = math.radians(e["brg"])
+            u, v = (math.sin(br), math.cos(br)), (math.cos(br), -math.sin(br))
+            hl, hw = e.get("half", e["wide"]), e["wide"]
+            box_ = [(cx + u[0] * i * hl + v[0] * j * hw, cn + u[1] * i * hl + v[1] * j * hw)
+                    for i, j in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
+            if area2(box_) < 0:
+                box_.reverse()
+        if k == "gable":                # nave: plain walls from the ground, ridge along the bearing
+            q = 0.0
+            for a, b, _ in edges(box_):
+                q = wall_band(o, a, b, 0.0, e["eave"], strip, q)
+            top = max(top, gable_roof(o, box_, e["eave"], e["rise"], wall, roof))
+        elif k == "slab":
+            q = 0.0
+            for a, b, _ in edges(box_):
+                q = wall_band(o, a, b, e["y0"], e["h"], SP[e["strip"]], q)
+            flat_cap(o, box_, e["h"], Mat(e["col"]))
+            solid_walls(o, box_, e["h"], e["h"] + 1.2, Mat(e["col"]))
+            roof_details(o, box_, e["h"], "slab")
+            top = max(top, e["h"] + 1.2)
+        elif k == "tower":
+            h, col, cap = e["h"], Mat(e["col"]), Mat(e["capcol"])
+            solid_walls(o, box_, 0.0, h, col)
+            big = [(cx + (p[0] - cx) * 1.25, cn + (p[1] - cn) * 1.25) for p in box_]
+            solid_prism(o, big, h, h + 0.8, col)
+            flat_cap(o, big, h, col, up=False)
+            if e["cap"] == "dome":
+                solid_prism(o, circle(cx, cn, hw * 0.95, 8), h + 0.8, h + 2.6, col)
+                top = max(top, dome(o, cx, cn, hw * 1.05, h + 2.6, cap, rise=0.9, seg=8, rings=3))
+            else:
+                top = max(top, h + 0.8)
+            if e.get("clock"):
+                for a, b, L in edges(box_):
+                    slab(o, a, b, L / 2 - 1.1, L / 2 + 1.1, 0.12, h - 3.2, h - 1.0, Mat(CLOCK_FACE), sides=False, top=False)
+        elif k == "dome":
+            y = dome(o, cx, cn, e["r"], e["y0"], Mat(e["col"]), rise=e.get("rise", 1.1), seg=20 if e["r"] > 8 else 12,
+                     rings=6 if e["r"] > 8 else 4)
+            if "top" in e:
+                apex_roof(o, circle(cx, cn, e["r"] * 0.09, 6), y - 0.1, y + e["r"] * 0.25, Mat(e["top"]))
+            top = max(top, y)
+        elif k == "spire":
+            spire(o, cx, cn, e["r"], e["y0"], e["h"], Mat(e["col"]))
+            top = max(top, e["y0"] + e["h"])
+        elif k == "drum":               # glass drum, oversailing rim, shallow cone
+            C, col = circle(cx, cn, e["r"], 20), Mat(e["col"])
+            q = 0.0
+            for a, b, _ in edges(C):
+                q = wall_band(o, a, b, e["y0"], e["h"], SP[e["strip"]], q)
+            B = circle(cx, cn, e["r"] + e["flare"], 20)
+            for i in range(20):
+                face(o, [(C[i - 1][0], e["h"], C[i - 1][1]), (C[i][0], e["h"], C[i][1]),
+                         (B[i][0], e["h"] + 2.0, B[i][1]), (B[i - 1][0], e["h"] + 2.0, B[i - 1][1])], col)
+            apex_roof(o, B, e["h"] + 2.0, e["h"] + 2.0 + e["cone"], col)
+            top = max(top, e["h"] + 2.0 + e["cone"])
+        elif k == "peak":               # folded roof: eaves polygon up to one off-centre apex
+            Q = [loc(*p) for p in e["pts"]]
+            if area2(Q) < 0:
+                Q.reverse()
+            for i in range(len(Q)):
+                a, b = Q[i - 1], Q[i]
+                face(o, [(a[0], e["y0"], a[1]), (b[0], e["y0"], b[1]), (cx, e["h"], cn)], roof)
+            solid_walls(o, Q, 0.0, e["y0"], wall)
+            top = max(top, e["h"])
+    return top
+
+
+def build_campanile(o, P, f):
+    """Holy Family's bell tower: plain concrete shaft, louvred slots, a cross on top"""
+    h = f["h"]
+    solid_prism(o, P, -SINK, h, Mat(f["wall"]))
+    dark = Mat(f["spec"]["campanile"])
+    for a, b, L in edges(P, 2.0):
+        slab(o, a, b, L * 0.3, L * 0.7, 0.08, 10.0, h - 2.0, dark, sides=False, top=False)
+    cx, cn = centroid(P)
+    solid_walls(o, rect((cx, cn), (1, 0), (0, 1), -0.2, 0.2, -0.2, 0.2), h, h + 5.0, dark)
+    solid_prism(o, rect((cx, cn), (1, 0), (0, 1), -1.4, 1.4, -0.2, 0.2), h + 3.2, h + 3.6, dark)
+    o.obs(cx, h + 5.3, cn)
+    return h
+
+
+def build_monument(o, c):
+    """Uhuru Gardens: three raking legs merging into one tapering shaft"""
+    cx, cn = loc(*c["at"])
+    mat, h = Mat(c["col"]), c["h"]
+    for k in range(3):
+        t = math.radians(90 + 120 * k)
+        d, w = (math.cos(t), math.sin(t)), (-math.sin(t), math.cos(t))
+        prof = [(0.0, 7.5, 1.3), (5.0, 3.2, 1.2), (12.0, 1.5, 1.0), (h, 0.5, 0.35)]     # height, reach, half width
+        for (y0, r0, w0), (y1, r1, w1) in zip(prof, prof[1:]):
+            q = lambda r_, w_, y: (cx + d[0] * r_ + w[0] * w_, y, cn + d[1] * r_ + w[1] * w_)
+            i0, i1 = max(r0 - 2.6, 0), max(r1 - 2.6, 0)
+            face(o, [q(r0, -w0, y0), q(r0, w0, y0), q(r1, w1, y1), q(r1, -w1, y1)], mat)
+            face(o, [q(r0, w0, y0), q(i0, w0, y0), q(i1, w1, y1), q(r1, w1, y1)], mat)
+            face(o, [q(i0, -w0, y0), q(r0, -w0, y0), q(r1, -w1, y1), q(i1, -w1, y1)], mat)
+    return h
+
+
+def build_wheel(o, c):
+    """Ferris wheel: two flat rims, spokes, cabins (near), and splayed legs either side of the hub"""
+    cx, cn = loc(*c["at"])
+    br = math.radians(c["brg"])
+    u, v = (math.sin(br), math.cos(br)), (math.cos(br), -math.sin(br))      # in the plane / axle
+    white, red, R_, hub = Mat(c["col"]), Mat(c["leg"]), c["r"], c["hub"]
+    pt = lambda r_, t, q: (cx + u[0] * r_ * math.cos(t) + v[0] * q, hub + r_ * math.sin(t), cn + u[1] * r_ * math.cos(t) + v[1] * q)
+    N = 28
+    for q in (-1.3, 1.3):
+        for k in range(N):
+            t0, t1 = 2 * math.pi * k / N, 2 * math.pi * (k + 1) / N
+            face(o, [pt(R_ - 0.9, t0, q), pt(R_, t0, q), pt(R_, t1, q), pt(R_ - 0.9, t1, q)], white)
+        for k in range(N // 2):
+            t = 4 * math.pi * k / N
+            e = 0.16
+            face(o, [pt(R_ - 0.9, t - e / R_, q), pt(R_ - 0.9, t + e / R_, q), pt(1.0, t + e, q * 0.8), pt(1.0, t - e, q * 0.8)], white)
+    for q in (-4.5, 4.5):               # A-frame legs
+        for sgn in (-1, 1):
+            g = lambda s_, y, off: (cx + u[0] * s_ + v[0] * off, y, cn + u[1] * s_ + v[1] * off)
+            w = 0.7
+            face(o, [g(sgn * 13 - w, -SINK, q * 1.5), g(sgn * 13 + w, -SINK, q * 1.5), g(w, hub, q * 0.4), g(-w, hub, q * 0.4)], red)
+    o.near = True
+    for k in range(N):                  # cabins hang outside the rim
+        x, y, n = pt(R_ + 0.9, 2 * math.pi * k / N, 0)
+        solid_prism(o, rect((x, n), u, v, -0.9, 0.9, -0.9, 0.9), y - 1.1, y + 0.9, white)
+    o.near = False
+    o.obs(cx, hub + R_ + 2.0, cn)
+    return hub + R_
+
+
 def build_core(o, P, f):
     """Core landmark from CORE_SPEC: walls (with courtyards), roof, and its details."""
     sp = f.get("spec", {})
@@ -1741,6 +2139,10 @@ def build_core(o, P, f):
         return build_tapered_glass(o, P, f)
     if sp.get("bunge"):
         return build_bunge(o, P, f)
+    if sp.get("wheel"):
+        return build_wheel(o, sp["wheel"])
+    if sp.get("campanile"):
+        return build_campanile(o, P, f)
     h, roof = f["h"], roof_mat(f)
     H = holes_local(f)
     if sp.get("gable"):
@@ -1768,6 +2170,17 @@ def build_core(o, P, f):
         top = h + gap + th
     for c in sp.get("colonnades", []):
         colonnade(o, P, c)
+    if "rim_domes" in sp:           # small domes along the parapet
+        c = sp["rim_domes"]
+        for a, b, L in edges(P, c["step"]):
+            n = round(L / c["step"])
+            for k in range(n):
+                t_ = (k + 0.5) / n
+                q = (a[0] + (b[0] - a[0]) * t_ - (b[1] - a[1]) / L * 2.5, a[1] + (b[1] - a[1]) * t_ + (b[0] - a[0]) / L * 2.5)
+                dome(o, *q, c["r"], h, Mat(c["col"]), rise=1.3, seg=8, rings=3)
+    if "monument" in sp:
+        top = max(top, build_monument(o, sp["monument"]))
+    top = build_extras(o, sp.get("extras", []), top, roof, Mat(f["wall"]), f["strip"])
     if "bands" in sp:               # full-height glass band down the middle of each face
         band = Mat(sp["bands"])
         us, vs = band.uv(0, 0)
@@ -2001,7 +2414,7 @@ for st, k in N_STYLE.items():
     own = []
     for f in sorted((f for f in G if f.get("spec") or f["id"] in WALL_FIX), key=weight, reverse=True):
         c = np.array(f["wall"], np.float32)
-        if len(own) < k // 2 and all(np.abs(c - q).max() > 14 for q in own):
+        if len(own) < k * 2 // 3 and all(np.abs(c - q).max() > 14 for q in own):
             own.append(c)
     rest = [f for f in G if not any(np.abs(np.array(f["wall"]) - q).max() <= 14 for q in own)]
     C = kmeans([f["wall"] for f in rest], k - len(own), [weight(f) for f in rest])
@@ -2020,6 +2433,10 @@ for f in bld:
         arr, mask, origin = val
         key = ("img", f["id"])
         atlas.add_img(key, arr)
+        if f["h"] >= MIN_H and not f.get("spec"):
+            atlas.pre[key] = 0.5
+        elif f["kind"] != "stadium":            # malls: big enough to read at lower resolution
+            atlas.pre[key] = min(1.0, 420 / max(arr.shape[:2]))
         f["roof_img"] = (key, origin)
     else:
         atlas.swatch(val)
@@ -2040,11 +2457,20 @@ SILO_CAP = (140, 150, 142)             # grey-green roof cap edge seen in street
 BRICK = (176, 112, 78)                 # Ndula seed plant brick walls (street view)
 for c in (RED, WHITE, BLACK, STEEL, PLANT, SEATS, (150, 146, 138), (92, 96, 104), tuple(v * 0.82 for v in PLANT), (150, 152, 150), silo_wall, SILO_CAP, BRICK):
     atlas.swatch(c)
-for c in DETAIL_COLOURS():
+for c in [*DETAIL_COLOURS(), TANK, *(c for k in range(BINS + 1) for c in trim_colours(k))]:
     atlas.swatch(c)
 sign_image("cbk_glass", ["CBK", "PENSION", "TOWERS"], (44, 78, 98), (214, 164, 70))
 sign_image("cbk_podium", ["CBK", "PENSION", "TOWERS"], (62, 98, 136), (214, 164, 70))
 scale = atlas.pack()
+if os.environ.get("ATLAS_REPORT"):
+    use = {}
+    for f in features:
+        if "roof_img" in f:
+            _, _, w_, h_, *_ = atlas.place[f["roof_img"][0]]
+            k_ = (f["kind"], bool(f.get("spec")), "site" in f, int(f["h"] // 20) * 20)
+            n_, a_, m_ = use.get(k_, (0, 0, 0))
+            use[k_] = (n_ + 1, a_ + (w_ + 8) * (h_ + 8), max(m_, w_ * h_))
+    print("roof imagery px by (kind, spec, site, height):", *sorted(use.items(), key=lambda t: -t[1][1])[:12], sep="\n  ")
 print(f"atlas: {len(atlas.items)} items, roof imagery scale {scale:.2f} "
       f"({MPP / scale:.2f} m/px)")
 
@@ -2345,6 +2771,8 @@ def cell_key(f):
     lo, la = centroid(f["pts"])
     if f["kind"] in ("stadium", "silo"):
         return f"{f['kind']}_{f['id']}"
+    if f["kind"] == "bldg" and f["h"] < 55 and not f.get("spec"):
+        return f"m_{int((lo - 36) / 0.005)}_{int((la + 2) / 0.005)}"
     return f"c_{int((lo - 36) / 0.0025)}_{int((la + 2) / 0.0025)}"
 
 
@@ -2360,6 +2788,8 @@ for key, fs in sorted(clusters.items()):
     lon0, lat0 = centroid(allpts)
     Ctx.set(lon0, lat0)
     o = Obj()
+    if key.startswith("m_"):
+        o.lod, o.lod_near = LOD_MID, 3000
     tallest = (0, None, None)
     near_starts = []     # same for its near-only details in o.near_i
     starts = []          # each building's first index in o.i (it ends where the next starts)
@@ -2430,9 +2860,17 @@ for key, fs in sorted(clusters.items()):
         if shape not in ("cone", "pyramidal", "dome", "onion"):
             shape = "flat"
         shop = "site" not in f and h >= 12 and minh <= 0
-        top, _ = prism(o, P, h, minh, f["strip"], roof_mat(f), shape, rh, base=shop)
-        if shape == "flat" and h >= 35 and "roof_img" not in f:
-            roof_details(o, P, h, f["id"])
+        if shape == "flat" and minh <= 0 and h >= 12:
+            tower(o, P, f, shop)
+            top = P
+        else:
+            hip = shape == "flat" and minh <= 0 and h < 9 and len(P) == 4 and abs(area2(P)) < 900
+            top, _ = prism(o, P, h, minh, f["strip"], roof_mat(f), shape, rh, base=shop)
+            if hip:
+                w_ = min(math.hypot(P[i][0] - P[i - 1][0], P[i][1] - P[i - 1][1]) for i in range(4))
+                hip_roof(o, P, h, min(2.6, w_ * 0.22), roof_mat(f))
+            elif shape == "flat" and h >= 35:
+                roof_details(o, P, h, f["id"], facade_style(f))
         if f["name"] and h >= 55:
             report.append(f"{f['name']}: {h:.0f} m")
         if h > tallest[0]:

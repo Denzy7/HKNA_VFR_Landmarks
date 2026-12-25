@@ -82,6 +82,16 @@ out body geom;""",
  node["entrance"](-1.2935,36.8180,-1.2810,36.8320);
 );
 out body geom;""",
+    # second batch of landmarks: worship, civic, hospitals, malls, museum, monuments, campuses
+    "more": """[out:json][timeout:120];
+(
+ nwr["name"~"All Saints.? Cathedral|Holy Family|Kenyatta Mausoleum|Mausoleum|Supreme Court|National Museum|Nairobi Gallery|National Theatre|Uhuru Gardens|Kenyatta National Hospital|Nairobi Hospital|Aga Khan University Hospital|MP Shah|Sarit|Westgate|Village Market|Two Rivers|Garden City|Yaya Cent|Junction Mall|Prestige Plaza|Thika Road Mall|Galleria|The Hub|Nairobi Serena|Norfolk|Stanley|Safari Park Hotel|Windsor|Panari|Hilton Garden|Khoja|Swaminarayan|SSD Temple|Siri Guru|Ismailia|Jamatkhana|St.? Andrew|Consolata|Christ is the Answer|Deliverance Church|Kenyatta University|Strathmore|USIU|Taifa Hall|Gandhi|State House|Kenya Railways|Railway Headquarters|Milimani Law|Reinsurance|East African Breweries|Kenya Breweries|Coca.?Cola|Central Bank|General Post Office|Moi International Sports|Kasarani|Wilson Airport|Ngong Racecourse|Machakos Country Bus|Gikomba|Sameer|Dandora Stadium|City Stadium|Embassy|UNEP|United Nations",i]["building"](-1.40,36.68,-1.17,36.95);
+ way["leisure"="stadium"](-1.40,36.68,-1.17,36.95);
+ nwr["historic"~"monument|memorial"](-1.40,36.70,-1.20,36.95);
+ nwr["man_made"~"water_tower|chimney|communications_tower"](-1.40,36.68,-1.17,36.95);
+ way["building"~"cathedral|church|mosque|temple"]["name"](-1.31,36.77,-1.24,36.86);
+);
+out body geom;""",
 }
 
 

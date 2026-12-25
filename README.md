@@ -4,7 +4,7 @@ X-Plane 11 overlay with 3D landmarks for VFR flying in the Nairobi region (HKNW 
 covering tiles -02+036 and -02+037.
 
 - **Towers.** Upper Hill, CBD and Westlands towers: UAP Old Mutual, Britam, GTC, Teleposta, Prism, Bunge and others.
-  - Every OSM building of 55 m or more is modelled from its real footprint and height.
+  - Every OSM building of 34 m or more (about 10 storeys) is modelled from its real footprint and height.
   - Windows light up at night, and anything 60 m or taller has red obstruction lights.
   - KICC, Times Tower and the Hilton are left to simHeaven X-Africa-1-vfr's own hand-made models if that pack is installed (found via `XP_CUSTOM_SCENERY`). Otherwise they're modelled from OSM like the rest.
 - **Colours from the imagery.** Colours come from the same Ortho4XP imagery the sim shows.
@@ -12,7 +12,8 @@ covering tiles -02+036 and -02+037.
   - Facade colours are sampled from the visible facades.
   - Extras: shopfront ground floors, rooftop plant rooms and AC units where the imagery roof isn't usable, and stadium floodlights.
 - **Hand-built towers.** Modelled from photos rather than extruded from OSM: CBK Pension Towers (two crescents leaning opposite ways, gold crown), Prism, Britam, Bunge Tower and Nation Centre.
-- **Light on the GPU.** About 105,000 triangles in total, one shared texture. Close-up details (floor edges, frames, roof units) are a separate LOD that only draws within 5 km (`LOD_NEAR` in `source/build.py`).
+- **Light on the GPU.** About 237,000 triangles for the buildings plus 157,000 of close-up detail, one shared texture. The detail (fins, balconies, ledges, roof units) only draws within 3-5 km (`LOD_NEAR`), and ordinary towers under 55 m only within 12 km (`LOD_MID`, both in `source/build.py`).
+- **Second landmark batch.** Churches, mosques and temples, the Uhuru Gardens monument, the Two Rivers Ferris wheel, malls, hotels and campuses: `MORE_SPEC` in `source/build.py`. Shapes come from photos where there are any and otherwise from the imagery; many of the heights are estimates.
 - **CBD landmarks.** Low-rise national landmarks, modelled whatever their height. Facade directions are checked against the OSM streets, and details and colours come from street-view screenshots:
   - Kenya National Archives: red columns with gold capitals on the City Hall Way and Moi Avenue fronts.
   - Parliament: the courtyard block, plus the clock tower with its clock faces, open lantern and crown.
@@ -225,15 +226,49 @@ The AIP visual references have presets, e.g. `python3 tools/xpplace.py whisky1`;
 
 | Landmark | Lat | Lon | Notes |
 |---|---|---|---|
-| ABC Place | -1.25949 | 36.77787 | 46 m |
+| Two Rivers Ferris wheel | -1.20839 | 36.79661 | 57 m |
 | Safaricom House | -1.25925 | 36.78610 | 36 m |
 | Safaricom House 2 | -1.25897 | 36.78546 | 34 m |
+| The Sarova Stanley Hotel | -1.28439 | 36.82290 | 29 m |
+| Nairobi Serena | -1.28707 | 36.81451 | 22 m |
+| Kenyatta University Central Administration | -1.17955 | 36.93632 | 21 m |
+| Two Rivers Mall | -1.21091 | 36.79528 | 20 m |
+| Sarit Center | -1.26081 | 36.80186 | 18 m |
+| Central Bank of Kenya | -1.29004 | 36.82497 | 17 m |
+| Panari Sky Centre | -1.32884 | 36.85599 | 17 m |
+| Thika Road Mall TRM | -1.21955 | 36.88826 | 17 m |
+| Westgate Shopping Mall | -1.25668 | 36.80318 | 17 m |
+| Kenyatta University Post-Modern Library | -1.17811 | 36.93650 | 16 m |
+| Milimani Law Courts | -1.29176 | 36.81394 | 16 m |
 | Kenya Parliament Buildings | -1.28990 | 36.81998 | 15 m |
 | Nairobi City Hall | -1.28672 | 36.82137 | 15 m |
+| Parklands Mosque | -1.25660 | 36.81109 | 15 m |
+| Strathmore Business School | -1.31033 | 36.81261 | 15 m |
+| Strathmore University | -1.30923 | 36.81267 | 15 m |
+| Yaya Centre | -1.29302 | 36.78786 | 15 m |
 | Kenya National Archives | -1.28493 | 36.82596 | 14 m |
+| Shree Kutch Satsang Swaminarayan Mandir - Nairobi | -1.33024 | 36.79875 | 14 m |
+| Khoja Mosque | -1.28142 | 36.82159 | 14 m |
+| ABC Place | -1.25977 | 36.77667 | 13 m |
 | Jamia Mosque | -1.28331 | 36.82084 | 12 m |
+| Kenya Railways  Corporation Headquaters | -1.29088 | 36.82681 | 12 m |
+| Prestige Plaza | -1.30065 | 36.78700 | 12 m |
+| The Junction Mall | -1.29819 | 36.76255 | 12 m |
+| East Africa Satsang Swaminarayan Temple | -1.26876 | 36.81628 | 11 m |
+| Kenya National Theatre | -1.27865 | 36.81563 | 11 m |
+| State House | -1.28285 | 36.80229 | 11 m |
+| The Hub Karen | -1.32020 | 36.70359 | 11 m |
 | McMillan Library | -1.28353 | 36.82119 | 10 m |
+| Siri Guru Singh Sabah | -1.28638 | 36.82924 | 10 m |
+| Holy Family Basilica | -1.28721 | 36.82070 | 9 m |
+| Nairobi Central SDA Church | -1.28882 | 36.80766 | 9 m |
+| Nairobi Headquarters Jamatkhana | -1.26760 | 36.83329 | 9 m |
+| Jubilee Christian Church | -1.26957 | 36.82412 | 8 m |
+| All Saints Cathedral | -1.28929 | 36.81344 | 8 m |
 | Nairobi Central Railway Station | -1.29165 | 36.82856 | 6 m |
+| St. Andrew's | -1.28271 | 36.81357 | 5 m |
+| Consolata Shrine | -1.26736 | 36.80308 | 4 m |
+| 20th Anniversary Monument | -1.32450 | 36.79958 | 1 m |
 
 ### Stadiums
 
