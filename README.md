@@ -11,6 +11,8 @@ covering tiles -02+036 and -02+037.
   - Roofs are textured with the imagery. Each tower's roof is found in the leaning imagery by edge matching.
   - Facade colours are sampled from the visible facades.
   - Extras: shopfront ground floors, rooftop plant rooms and AC units where the imagery roof isn't usable, and stadium floodlights.
+- **Hand-built towers.** Modelled from photos rather than extruded from OSM: CBK Pension Towers (two crescents leaning opposite ways, gold crown), Prism, Britam, Bunge Tower and Nation Centre.
+- **Light on the GPU.** About 105,000 triangles in total, one shared texture. Close-up details (floor edges, frames, roof units) are a separate LOD that only draws within 5 km (`LOD_NEAR` in `source/build.py`).
 - **CBD landmarks.** Low-rise national landmarks, modelled whatever their height. Facade directions are checked against the OSM streets, and details and colours come from street-view screenshots:
   - Kenya National Archives: red columns with gold capitals on the City Hall Way and Moi Avenue fronts.
   - Parliament: the courtyard block, plus the clock tower with its clock faces, open lantern and crown.

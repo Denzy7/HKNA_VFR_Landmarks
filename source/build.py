@@ -28,16 +28,25 @@ M_LAT = 110574.0
 FLOOR = 3.4                  # metres per level
 SINK = 4.0                   # walls extend below ground for sloping terrain
 LOD = 30000
+LOD_NEAR = 5000              # small details (balcony edges, slats, frames) only show closer than this
+SIMPLIFY = 0.35              # m: outline vertices closer than this to a straight wall are dropped
 
 # ---------------------------------------------------------------- atlas layout
 TEX = 4096
-STRIP = 16                   # px per facade strip = 1 floor
-FLOORS_PER_STRIP = 1
+FLOOR_PX = 16                # px per floor
+FLOORS_PER_STRIP = 2         # one wall quad covers this many floors
+STRIP = FLOOR_PX * FLOORS_PER_STRIP
 STRIP_M = FLOORS_PER_STRIP * 3.5
-N_PUNCH, N_GLASS = 56, 6
+# facade colours, by style: offices get continuous window bands between piers, apartments
+# balconies, everything else punched windows
+N_STYLE = {"punch": 16, "office": 12, "resi": 12}
+N_PUNCH, N_GLASS = sum(N_STYLE.values()), 7
 BINS = N_PUNCH + N_GLASS               # NCPB silo elevator tower (concrete, small windows)
-SHOPFRONT = BINS + 1                   # ground-floor shopfronts
-FAC_H = 64 * STRIP                     # facade region rows 0..1023
+# purpose-made strips for the landmarks (Atlas.special)
+SPECIAL = ["clad", "tri", "balc", "bronze", "prism", "band", "podium", "gold", "stone", "bglass"]
+SP = {n: BINS + 1 + k for k, n in enumerate(SPECIAL)}
+SHOPFRONT = BINS + 1 + len(SPECIAL)    # ground-floor shopfronts, one floor high
+FAC_H = SHOPFRONT * STRIP + FLOOR_PX   # facade region rows
 U_M = (TEX // 16) * 3.5                # metres of wall per texture width (16 px bays)
 BASE_H = 4.5                           # shopfront storey height
 
@@ -324,46 +333,147 @@ class Atlas:
         return (px + sw / 2) / TEX, 1.0 - (py + sh / 2) / TEX
 
     def facades(self, punch, glass, bins):
+        """punch: [(style, colour)], glass: [colour]"""
         rnd = random.Random(7)
-        fpx = STRIP // FLOORS_PER_STRIP
-        bpx = 16
-        styles = [("punch", c) for c in punch] + [("glass", c) for c in glass] + [("bins", bins), ("shop", (70, 72, 74))]
+        F, bpx = FLOOR_PX, 16
+        warm = [(255, 214, 150), (255, 236, 200), (210, 230, 255)]
+        styles = list(punch) + [("glass", c) for c in glass] + [("bins", bins)]
         for s, (style, col) in enumerate(styles):
             base = np.array(col, np.float32)
             y0 = s * STRIP
             self.day[y0:y0 + STRIP] = base
-            if style == "bins":
-                # silo elevator tower: plain concrete, a small dark window per floor every ~7 m
-                for fl in range(FLOORS_PER_STRIP):
-                    fy = y0 + fl * fpx
+            for fl in range(FLOORS_PER_STRIP):
+                fy = y0 + fl * F
+                if style == "bins":
+                    # silo elevator tower: plain concrete, a small dark window per floor every ~7 m
                     for bx in range(8, TEX, 32):
                         self.day[fy + 6:fy + 11, bx:bx + 5] = (52, 54, 56)
                         if rnd.random() < 0.15:
                             self.lit[fy + 7:fy + 10, bx + 1:bx + 4] = (255, 214, 150)
                     self.day[fy:fy + 1] *= 0.95
-                continue
-            for fl in range(FLOORS_PER_STRIP):
-                fy = y0 + fl * fpx
+                    continue
                 for b in range(TEX // bpx):
                     bx = b * bpx
                     if style == "punch":
-                        wy0, wy1, wx0, wx1 = fy + 4, fy + 12, bx + 3, bx + 13
-                        gl = np.array([46, 56, 66], np.float32) + rnd.uniform(-6, 10)
-                        p_lit = 0.30
-                    elif style == "glass":
-                        wy0, wy1, wx0, wx1 = fy + 2, fy + 15, bx + 1, bx + 16
-                        gl = base * 0.82 + rnd.uniform(-7, 7)
-                        p_lit = 0.30
-                    else:   # shopfront: tall dark glazing with frames
-                        wy0, wy1, wx0, wx1 = fy + 3, fy + 15, bx + 1, bx + 15
-                        gl = np.array([34, 40, 46], np.float32) + rnd.uniform(-4, 8)
-                        p_lit = 0.65
-                    self.day[wy0:wy1, wx0:wx1] = np.clip(gl, 0, 255)
-                    self.day[wy0:wy0 + 2, wx0:wx1] += 14
-                    if rnd.random() < p_lit:
-                        warm = rnd.choice([(255, 214, 150), (255, 236, 200), (210, 230, 255)])
-                        self.lit[wy0 + 1:wy1 - 1, wx0 + 1:wx1 - 1] = np.array(warm, np.float32) * rnd.uniform(0.55, 1.0)
+                        wins, gl = [(4, 12, 3, 13)], np.array([46, 56, 66], np.float32) + rnd.uniform(-6, 10)
+                    elif style == "office":      # window band between slim piers
+                        wins, gl = [(4, 11, 1, 15)], np.array([44, 58, 72], np.float32) + rnd.uniform(-8, 12)
+                    elif style == "resi":        # alternate bays: recessed balcony / small window
+                        gl = np.array([52, 54, 58], np.float32) + rnd.uniform(-6, 12)
+                        wins = [(2, 10, 0, 16)] if b % 3 else [(4, 11, 4, 12)]
+                    else:
+                        wins, gl = [(2, 15, 1, 16)], base * 0.82 + rnd.uniform(-9, 9)
+                    for wy0, wy1, wx0, wx1 in wins:
+                        w = self.day[fy + wy0:fy + wy1, bx + wx0:bx + wx1]
+                        w[:] = np.clip(gl, 0, 255)
+                        w[:2] += -10 if style in ("office", "resi") else 14      # shade under the slab / sky
+                        if style == "resi" and b % 3:       # balcony parapet with a lit top edge
+                            self.day[fy + 10:fy + 14, bx:bx + 16] = np.clip(base * 1.10, 0, 255)
+                            self.day[fy + 14:fy + 16, bx:bx + 16] = base * 0.72
+                        if rnd.random() < 0.30:
+                            self.lit[fy + wy0 + 1:fy + wy1 - 1, bx + max(wx0, 1) + 1:bx + wx1 - 1] = \
+                                np.array(rnd.choice(warm), np.float32) * rnd.uniform(0.55, 1.0)
                 self.day[fy:fy + 1] *= 0.86
+        for n in SPECIAL:
+            self.special(n, SP[n] * STRIP, rnd, warm)
+        fy = SHOPFRONT * STRIP              # shopfront: tall dark glazing with frames
+        self.day[fy:fy + F] = (70, 72, 74)
+        for bx in range(0, TEX, bpx):
+            self.day[fy + 3:fy + 15, bx + 1:bx + 15] = np.array([34, 40, 46], np.float32) + rnd.uniform(-4, 8)
+            if rnd.random() < 0.65:
+                self.lit[fy + 4:fy + 14, bx + 2:bx + 14] = np.array(rnd.choice(warm), np.float32) * rnd.uniform(0.55, 1.0)
+
+    def special(self, name, y0, rnd, warm):
+        """Landmark facades: 2 floors (7 m) tall, 16 px = 3.5 m, repeating along the texture."""
+        D, N = self.day[y0:y0 + STRIP], self.lit[y0:y0 + STRIP]
+        yy, xx = np.mgrid[0:STRIP, 0:TEX].astype(np.float32)
+        def light(p, y, h, x, w):
+            if rnd.random() < p:
+                N[y:y + h, x:x + w] = np.array(rnd.choice(warm), np.float32) * rnd.uniform(0.5, 0.95)
+        if name == "clad":                  # grey metal panels, fine joints
+            D[:] = (172, 173, 174)
+            for y in range(0, STRIP, 4):
+                for x in range(0, TEX, 8):
+                    D[y:y + 4, x:x + 8] += rnd.uniform(-5, 5)
+            D[::4] *= 0.90
+            D[:, ::8] *= 0.92
+        elif name == "tri":                 # triangulated blue-green glass, pale mullions
+            h, w = 16, 16
+            r = np.floor(yy / h)
+            fy = (yy % h) / h
+            sh = (r % 2) * 0.5
+            p, q = xx / w + sh + fy / 2, xx / w + sh - fy / 2
+            i, j = np.floor(p).astype(int), np.floor(q).astype(int)
+            tone = np.random.RandomState(3).normal(0, 1, 4096)[(i * 7 + j * 131 + r.astype(int) * 977) % 4096]
+            D[:] = np.array([44, 78, 98], np.float32) + tone[..., None] * np.array([5, 9, 11], np.float32)
+            edge = (np.minimum(p % 1, 1 - p % 1) * w < 0.75) | (np.minimum(q % 1, 1 - q % 1) * w < 0.75) | (yy % h < 1)
+            D[edge] = D[edge] * 0.45 + np.array([150, 158, 158], np.float32) * 0.55
+            for y in range(1, STRIP, h):
+                for x in range(0, TEX, w):
+                    light(0.10, y + 5, 8, x + 5, 6)
+        elif name == "balc":                # deep floor slabs with shaded glass behind
+            D[:] = (52, 66, 80)
+            for fl in range(FLOORS_PER_STRIP):
+                y = fl * 16
+                D[y:y + 6] = (186, 187, 186)
+                D[y + 6:y + 8] = (30, 36, 42)
+                for x in range(0, TEX, 16):
+                    D[y + 8:y + 16, x + 1:x + 15] += rnd.uniform(-8, 14)
+                    light(0.45, y + 8, 7, x + 1, 14)
+        elif name == "bronze":              # Britam: horizontal louvres over glass, floor lines
+            D[:] = (170, 158, 132)
+            D[::2] *= 0.90
+            for fl in range(FLOORS_PER_STRIP):
+                D[fl * 16:fl * 16 + 2] = (112, 108, 96)
+            for x in range(0, TEX, 16):
+                D[:, x:x + 16] += rnd.uniform(-5, 5)
+                D[:, x] *= 0.86
+                for fl in range(FLOORS_PER_STRIP):
+                    light(0.25, fl * 16 + 4, 9, x + 2, 12)
+        elif name == "prism":               # pale blue glass, fine white grid
+            for y in range(0, STRIP, 4):        # a 15.8 m tier maps onto this strip
+                for x in range(0, TEX, 8):
+                    D[y:y + 4, x:x + 8] = np.array([128, 160, 182], np.float32) + rnd.uniform(-14, 14)
+                    light(0.12, y + 1, 3, x + 2, 5)
+            D[::4] = (186, 202, 212)
+            D[:, ::8] = (186, 202, 212)
+        elif name == "band":                # Nation Centre: white spandrels, grey continuous windows
+            D[:] = (226, 226, 222)
+            for fl in range(FLOORS_PER_STRIP):
+                y = fl * 16
+                D[y + 1:y + 9] = (98, 104, 108)
+                D[y + 1:y + 2] = (70, 74, 78)
+                for x in range(0, TEX, 16):
+                    D[y + 2:y + 9, x:x + 1] = (160, 162, 162)
+                    light(0.35, y + 3, 5, x + 2, 12)
+        elif name == "podium":              # large blue panes, grey mullions
+            for y in range(0, STRIP, 16):
+                for x in range(0, TEX, 16):
+                    D[y:y + 16, x:x + 16] = np.array([62, 98, 136], np.float32) + rnd.uniform(-10, 12)
+                    light(0.35, y + 3, 11, x + 2, 12)
+            D[::16] = D[1::16] = (132, 138, 144)
+            D[:, ::16] = (120, 128, 136)
+        elif name == "gold":                # vertical gold slats
+            D[:] = (206, 158, 48)
+            D[:, 1::4] = (150, 108, 30)
+            D[:, 2::4] = (84, 60, 22)
+            N[:] = (70, 52, 14)             # floodlit crown
+        elif name == "stone":               # Bunge Tower piers: brown stone, small square windows
+            D[:] = (148, 108, 90)
+            D[::8] *= 0.92
+            D[:, ::8] *= 0.94
+            for fl in range(FLOORS_PER_STRIP):
+                for x in range(4, TEX, 32):
+                    D[fl * 16 + 6:fl * 16 + 11, x:x + 4] = (46, 40, 40)
+                    light(0.2, fl * 16 + 7, 3, x + 1, 2)
+        elif name == "bglass":              # its flanks: dark bronze glass, faint frames
+            for y in range(0, STRIP, 8):
+                for x in range(0, TEX, 16):
+                    D[y:y + 8, x:x + 16] = np.array([78, 69, 68], np.float32) + rnd.uniform(-4, 5)
+                    light(0.15, y + 2, 5, x + 2, 12)
+            D[::16] = (52, 44, 42)
+            D[:, ::16] = (52, 44, 42)
+        np.clip(D, 0, 255, out=D)
 
     def save(self):
         day = f"{OUT}/objects/landmarks.png"
@@ -386,7 +496,7 @@ atlas = Atlas()
 def strip_v(s, frac):
     """V coordinate (OBJ: v=0 bottom) for strip s at fractional height frac (0 bottom..1 top)."""
     top_px = s * STRIP + 0.5
-    bot_px = (s + 1) * STRIP - 0.5
+    bot_px = s * STRIP + (FLOOR_PX if s == SHOPFRONT else STRIP) - 0.5
     return 1.0 - (bot_px - frac * (bot_px - top_px)) / TEX
 
 
@@ -463,6 +573,7 @@ class Mat:
 class Obj:
     def __init__(self):
         self.v, self.i, self.lights = [], [], []
+        self.near_i, self.near = [], False      # triangles drawn only within LOD_NEAR
 
     def vert(self, x, y, n, nx, ny, nn, u, v):
         # OBJ space: +x east, +y up, -z north
@@ -470,7 +581,7 @@ class Obj:
         return len(self.v) - 1
 
     def tri(self, a, b, c):
-        self.i += [a, b, c]
+        (self.near_i if self.near else self.i).extend((a, b, c))
 
     def quad(self, a, b, c, d):
         self.tri(a, b, c)
@@ -483,14 +594,18 @@ class Obj:
         with open(path, "w") as f:
             f.write(f"I\n800\nOBJ\n\nTEXTURE {tex}\nTEXTURE_LIT {lit}\n")
             # the "lights" count is for VLIGHT entries only; LIGHT_NAMED/LIGHT_PARAM are not counted
-            f.write(f"POINT_COUNTS {len(self.v)} 0 0 {len(self.i)}\n\n")
+            idx = self.i + self.near_i
+            f.write(f"POINT_COUNTS {len(self.v)} 0 0 {len(idx)}\n\n")
             for x, y, z, nx, ny, nz, u, v in self.v:
                 f.write(f"VT {x:.3f} {y:.3f} {z:.3f} {nx:.4f} {ny:.4f} {nz:.4f} {u:.5f} {v:.5f}\n")
-            full = len(self.i) - len(self.i) % 10
+            full = len(idx) - len(idx) % 10
             for k in range(0, full, 10):
-                f.write("IDX10 " + " ".join(map(str, self.i[k:k + 10])) + "\n")
-            for c in self.i[full:]:
+                f.write("IDX10 " + " ".join(map(str, idx[k:k + 10])) + "\n")
+            for c in idx[full:]:
                 f.write(f"IDX {c}\n")
+            # additive LODs (every near distance is 0): details on top of the building itself
+            if self.near_i:
+                f.write(f"\nATTR_LOD 0 {LOD_NEAR}\nATTR_no_cull\nTRIS {len(self.i)} {len(self.near_i)}\n")
             f.write(f"\nATTR_LOD 0 {LOD}\nATTR_no_cull\nTRIS 0 {len(self.i)}\n")
             for l in self.lights:
                 f.write(l + "\n")
@@ -520,6 +635,8 @@ def wall_band(o, a, b, y0, y1, s, u0, ta=None, tb=None, base=False):
         cell = math.floor(max(ya, 0) / STRIP_M + 1e-6)
         f0 = max(0.0, ya / STRIP_M - cell)
         f1 = min(1.0, yb / STRIP_M - cell)
+        if st == SHOPFRONT:
+            f0, f1 = max(0.0, ya / BASE_H), min(1.0, max(0.0, yb / BASE_H))
         t0, t1 = (ya - y0) / (y1 - y0), (yb - y0) / (y1 - y0)
         P = [(a[0] + (ta[0] - a[0]) * t, a[1] + (ta[1] - a[1]) * t) for t in (t0, t1)]
         Q = [(b[0] + (tb[0] - b[0]) * t, b[1] + (tb[1] - b[1]) * t) for t in (t0, t1)]
@@ -626,6 +743,7 @@ def roof_details(o, P, h, seed):
     room = [(cx + (p[0] - cx) * k, cn + (p[1] - cn) * k) for p in P]
     solid_prism(o, room, h, h + 4.0, wall, top)
     unit = Mat((150, 152, 150))
+    o.near = True
     inner = [(cx + (p[0] - cx) * 0.8, cn + (p[1] - cn) * 0.8) for p in P]
     xs, ns = [p[0] for p in inner], [p[1] for p in inner]
     placed, tries = 0, 0
@@ -637,6 +755,7 @@ def roof_details(o, P, h, seed):
         sq = [(px - 1.2, pn - 1.0), (px + 1.2, pn - 1.0), (px + 1.2, pn + 1.0), (px - 1.2, pn + 1.0)]
         solid_prism(o, sq, h, h + 1.6, unit)
         placed += 1
+    o.near = False
 
 
 # ---------------------------------------------------------------- OSM helpers
@@ -678,6 +797,11 @@ def to_local(pts, lon0, lat0):
             Q.append(p)
     if len(Q) > 2 and math.hypot(Q[0][0] - Q[-1][0], Q[0][1] - Q[-1][1]) < 0.2:
         Q.pop()
+    if len(Q) > 5:
+        from shapely.geometry import Polygon
+        g = Polygon(Q).simplify(SIMPLIFY)
+        if g.geom_type == "Polygon" and len(g.exterior.coords) > 3:
+            Q = list(g.exterior.coords)[:-1]
     if area2(Q) < 0:
         Q.reverse()
     return Q
@@ -738,7 +862,8 @@ for x in raw:
     if t.get("leisure") == "stadium":
         if t.get("name") in ("Nyayo National Stadium", "Kasarani Stadium"):
             features.append(dict(id=x["id"], pts=pts, t=t, kind="stadium", name=t["name"],
-                                 h=22.0 if "Nyayo" in t["name"] else 30.0, minh=0))
+                                 h=22.0 if "Nyayo" in t["name"] else 30.0, minh=0,
+                                 roofed=(252, 288, 29.0, 25.0) if "Nyayo" in t["name"] else (0, 360, 37.0, 33.0)))
         continue
     if t.get("man_made") == "silo":
         features.append(dict(id=x["id"], pts=pts, t=t, kind="silo", name="NCPB silos", h=42.0, minh=0))
@@ -808,27 +933,29 @@ CORE_SPEC = {
     # Nation Centre (1997, Kimathi St; street views from all sides): a ~10-storey white/grey
     # banded block with a concave SW face, the two OSM drums rising from its roof to 83 m
     # (levels 10-17). OSM's outline is only 10 levels and was dropped under the 55 m cut
-    1408601890: dict(h=49.0, wall=(222, 222, 218)),
-    123355543: dict(minh=49.0, wall=(222, 222, 218)),
-    123355544: dict(minh=49.0, wall=(222, 222, 218)),
+    1408601890: dict(h=49.0, wall=(222, 222, 218), strip="band", flare=(1.0, 1.2, 0.0, (222, 222, 218))),
+    123355543: dict(minh=49.0, h=78.5, wall=(222, 222, 218), strip="band", flare=(1.6, 1.2, 3.0, (226, 226, 222))),
+    123355544: dict(minh=49.0, h=78.5, wall=(222, 222, 218), strip="band", flare=(1.6, 1.2, 3.0, (226, 226, 222))),
     # ABC Place mall: pink concrete, 4 storeys at the west end (street view)
     26989734: dict(h=13.0, wall=(196, 140, 122), name="ABC Place"),
-    # CBK Pension Towers (2022, 110 m): camera-matched to street views from N and S. A 24 m
-    # blue-glass podium over the plot; on it a narrower tower of two slabs, each top sloping up
-    # to a peak at the gap between them, gold louvres in the triangular ends; grey cladding with
-    # balcony rows, the west slab's north face dark blue triangulated glass
-    699395720: dict(wall=(176, 174, 170), cbk=dict(axis=63.0, podium=24.0, tw=24.0, td=30.0, off_a=-7.0, off_b=-8.0,
-                                                   gap=4.0, peak=116.0, low=90.0, glass=(44, 62, 96),
-                                                   podium_glass=(78, 104, 140), frame=(168, 168, 166),
-                                                   gold=(196, 160, 70))),
+    # CBK Pension Towers (2022, 110 m): camera-matched to street views from N and S, shape from an
+    # aerial photo (photos/: Commons 172640599), see build_twin_slabs
+    699395720: dict(wall=(172, 173, 174), cbk=dict(front=333.0, podium=24.0, width=19.5, depth=13.0, gap=1.6,
+                                                   off=(7.0, -5.0), lean=7.0, peak=114.0, low=102.0,
+                                                   glass=(40, 62, 78), frame=(150, 151, 152))),
     # Prism Tower (2018, 133 m; street views from the N, SE and below): pale blue-grey glass folded
     # into triangular facets, the tower zig-zagging up in 8 tiers, an open white frame crown
     1189990505: dict(wall=(178, 200, 212), prism=dict(tiers=8, twist=9.0, crown=7.0,
                                                       glass=(178, 200, 212), frame=(236, 238, 238))),
-    # Britam Tower (2017, 190 m + mast; street views from N, W, SE): tapering faces of bronze-grey
+    # Bunge Tower (125 m): brown stone piers, dark bronze glass flanks (Expressway street view)
+    1547851522: dict(wall=(146, 106, 88), bunge=dict(pier=60.0, strips=("stone", "bglass"), roof=(148, 143, 120))),
+    222009878: dict(wall=(206, 160, 62), style="punch"),      # Nyayo House: ochre (street view)
+    # Social Security House: off-white concrete grid (street view)
+    239051499: dict(wall=(214, 214, 200), style="office"),
+    # Britam Tower (2017, 200 m to the mast's tip, roof ~176 m judged from the photos; street views from N, W, SE): tapering faces of bronze-grey
     # glass to a flat top ~36% of the base, a blue glass V channel widening up each wide face
-    1413935255: dict(wall=(178, 166, 138), tapered=dict(taper=0.36, colour=(178, 166, 138),
-                                                        vglass=(72, 122, 152), v_top=0.55, mast=12.0)),
+    1413935255: dict(wall=(178, 166, 138), tapered=dict(taper=0.36, roof=176.0, colour=(178, 166, 138),
+                                                        vglass=(62, 128, 140), mast=24.0)),
 }
 # ABC Place: the OSM outline (12 levels) is the whole tower complex; the two towers are cut
 # out of it with boxes read off the imagery (lean-corrected), the rest is the dark glass podium.
@@ -957,7 +1084,7 @@ if os.path.exists(f"{OSM}/westlands.json"):
 GOLD, SILVER, MOSQUE_GREEN = (205, 165, 70), (196, 198, 200), (38, 120, 72)
 JAMIA_STONE, JAMIA_WHITE, JAMIA_OCHRE = (128, 126, 120), (236, 234, 226), (214, 170, 90)
 CLOCK_FACE, CLOCK_HAND = (240, 238, 228), (30, 30, 30)
-TALANTA_SKIN, TALANTA_SEATS, TALANTA_FASCIA = (178, 182, 188), (176, 44, 44), (70, 72, 76)
+TALANTA_SKIN, TALANTA_SEATS, TALANTA_FASCIA = (196, 199, 203), (176, 44, 44), (70, 72, 76)
 
 
 def DETAIL_COLOURS():
@@ -975,7 +1102,13 @@ def DETAIL_COLOURS():
         if "prism" in sp:
             cs |= {tuple(sp["prism"]["glass"]), tuple(sp["prism"]["frame"])}
         if "cbk" in sp:
-            cs |= {tuple(sp["cbk"][k]) for k in ("glass", "gold", "podium_glass", "frame") if k in sp["cbk"]}
+            cs |= {tuple(sp["cbk"][k]) for k in ("glass", "frame")}
+        if "tapered" in sp:
+            cs.add(tuple(v * 0.7 for v in sp["tapered"]["colour"]))
+        if "bunge" in sp:
+            cs.add(tuple(sp["bunge"]["roof"]))
+        if "flare" in sp:
+            cs |= {tuple(sp["flare"][3]), (70, 74, 78)}
     cs |= {tuple(c) for c in WALL_FIX.values()}
     cs |= {TALANTA_SKIN, TALANTA_SEATS, TALANTA_FASCIA}
     return sorted(cs)
@@ -1259,79 +1392,194 @@ def build_jamia(o, P, f):
     return 30.0
 
 
+def face(o, pts, mat, uvs=None):
+    """Flat polygon (3 or 4 points (x, y, north)) with its own normal; mat is a Mat, or uvs given.
+    Objects are ATTR_no_cull but lit by the normal, so list points anticlockwise from outside."""
+    a, b, c = pts[0], pts[1], pts[-1]
+    e1 = [b[i] - a[i] for i in range(3)]
+    e2 = [c[i] - a[i] for i in range(3)]
+    # (x, up, north) is left-handed, hence e2 x e1
+    n = (e2[1] * e1[2] - e2[2] * e1[1], e2[2] * e1[0] - e2[0] * e1[2], e2[0] * e1[1] - e2[1] * e1[0])
+    L = math.sqrt(sum(v * v for v in n)) or 1
+    n = [v / L for v in n]
+    uvs = uvs or [mat.uv(p[0], p[2]) for p in pts]
+    ids = [o.vert(*p, *n, *uv) for p, uv in zip(pts, uvs)]
+    o.tri(*ids[:3])
+    if len(ids) == 4:
+        o.tri(ids[0], ids[2], ids[3])
+
+
+def ruled(o, left, right, y0, y1, strip, z0=0.0, flat=False):
+    """Facade between two edges given as functions of height, left(y) and right(y) -> (x, north),
+    seen from outside; textured with a facade strip, floors counted from z0. Split at the strip's
+    height, which also bends it along curved edges."""
+    cuts = [y0] + [z0 + STRIP_M * k for k in range(math.floor((y0 - z0) / STRIP_M + 1e-6) + 1, 99)
+                   if z0 + STRIP_M * k < y1 - 0.05] + [y1]
+    a, b = left(y0), right(y0)
+    W = math.hypot(b[0] - a[0], b[1] - a[1]) or 1
+    d = ((b[0] - a[0]) / W, (b[1] - a[1]) / W)
+    U = lambda p: ((p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1]) / U_M + 0.25
+    for ya, yb in zip(cuts, cuts[1:]):
+        cell = math.floor((ya - z0) / STRIP_M + 1e-6)
+        va, vb = strip_v(strip, max(0, (ya - z0) / STRIP_M - cell)), strip_v(strip, min(1, (yb - z0) / STRIP_M - cell))
+        la, ra, lb, rb = left(ya), right(ya), left(yb), right(yb)
+        face(o, [(la[0], ya, la[1]), (ra[0], ya, ra[1]), (rb[0], yb, rb[1]), (lb[0], yb, lb[1])], None,
+             [(U(la), va), (U(ra), va), (U(rb), vb), (U(lb), vb)])
+
+
+def sign_face(o, key, pts):
+    """pts: bottom left, bottom right, top right, top left"""
+    _, _, _, _, w, h = atlas.place[key]
+    face(o, pts, None, [atlas.uv_px(key, 0.5, h - 0.5), atlas.uv_px(key, w - 0.5, h - 0.5),
+                        atlas.uv_px(key, w - 0.5, 0.5), atlas.uv_px(key, 0.5, 0.5)])
+
+
 def build_twin_slabs(o, P, f):
-    """CBK Pension Towers, low-poly: a full-footprint podium (blue glass between grey bands), and on
-    it a narrower tower (`tw` x `td` m, shifted `off_a`/`off_b`) split across `axis` into two slabs
-    by a `gap`; each slab's top slopes from `low` at its outer side to `peak` at the gap, with
-    gold louvres filling the triangular ends. The west slab's north face is blue glass."""
+    """CBK Pension Towers (aerial photos + street views from N and S): two crescents back to back
+    on a glass podium, each bowing one way and leaning the other, the rear one the front one turned
+    180 degrees. Each is a pair of grey clad fins with balcony floors recessed between them; the
+    outer fin carries the triangulated glass and, above it, an open gold-lined crown under a top
+    sloping from `peak` to `low`. Front glass faces bearing `front` (Harambee Avenue)."""
     c = f["spec"]["cbk"]
-    b = math.radians(c["axis"])
-    ua = (math.sin(b), math.cos(b))                   # across the slabs (compass bearing axis)
-    ub = (ua[1], -ua[0])                              # along them
+    b = math.radians(c["front"])
+    back, rt = (-math.sin(b), -math.cos(b)), (-math.cos(b), math.sin(b))   # into the plot; right seen from the front
     cx, cn = centroid(P)
-    A = [(p[0] - cx) * ua[0] + (p[1] - cn) * ua[1] for p in P]
-    B = [(p[0] - cx) * ub[0] + (p[1] - cn) * ub[1] for p in P]
-    W = lambda a, bb: (cx + ua[0] * a + ub[0] * bb, cn + ua[1] * a + ub[1] * bb)
-    wall, glass, gold = Mat(f["wall"]), Mat(c["glass"]), Mat(c["gold"])
-    grey = Mat(c.get("frame", f["wall"]))
-    s = f["strip"]
+    ph, D, W = c["podium"], c["depth"], c["width"]
+    grey, deck, plant = Mat(f["wall"]), Mat(c["frame"]), Mat(PLANT)
+    pk, lo_ = c["peak"] - ph, c["low"] - ph          # above the podium
+    zc = lo_ - 7.5                                   # crown opening starts
+    zg = zc - 1.5                                    # glass top
+    # edge line: a parabola bowing out at 0.4 of the height and leaning back over the base
+    zm = 0.38 * pk
+    lean = c["lean"] / ((pk - zm) ** 2 - zm ** 2)
+    off = lambda z: lean * ((z - zm) ** 2 - zm ** 2)
+    ox, oy = c["off"]                                # tower centre from the plot's, right / back
 
-    def quad(p, q, y0, y1, mat):
-        """vertical quad p->q (outward normal on the right, as for a CCW outline)"""
-        if mat is None:
-            wall_band(o, p, q, y0, y1, s, 0.0)
-            return
-        dx, dn = q[0] - p[0], q[1] - p[1]
-        L = math.hypot(dx, dn) or 1
-        nx, nn = dn / L, -dx / L
-        us, vs = mat.uv(*p)
-        o.quad(o.vert(p[0], y0, p[1], nx, 0, nn, us, vs), o.vert(q[0], y0, q[1], nx, 0, nn, us, vs),
-               o.vert(q[0], y1, q[1], nx, 0, nn, us, vs), o.vert(p[0], y1, p[1], nx, 0, nn, us, vs))
+    def tower(sg):
+        def at(x, d):                                # x right of the axis, d behind the outer face
+            x, d = ox + sg * x, oy + sg * (d - D - c["gap"] / 2)
+            return cx + rt[0] * x + back[0] * d, cn + rt[1] * x + back[1] * d
+        pt = lambda x, d, z: (lambda q: (q[0], ph + z, q[1]))(at(x, d))
+        L, R = (lambda z: off(z) - W / 2), (lambda z: off(z) + W / 2)
+        E = lambda e, dx, d: (lambda y: at(e(y - ph) + dx, d))      # edge function for ruled()
+        T = 1.6                                      # fin thickness
+        hole = [(L(zc + 1.5) + 3.0, zc + 1.5), (R(zc + 1.5) - 3.0, zc + 1.5),
+                (R(lo_) - 3.0, lo_ - 1.8), (L(pk - 6) + 2.8, pk - 6.0)]
+        rim = [(L(zc), zc), (R(zc), zc), (R(lo_), lo_), (L(pk), pk)]
+        clad = SP["clad"]
+        for d0, d1, open_ in ((0, T, True), (D - T, D, sg > 0)):
+            outer = d0 == 0
+            # broad face looking out (outer fin) or at the other tower (inner fin), below the crown
+            if outer:
+                ruled(o, E(L, 0, 0), E(R, 0, 0), ph, ph + zc, clad, ph)
+            else:
+                ruled(o, E(R, 0, D), E(L, 0, D), ph, ph + zc, clad, ph)
+            for dd, flip in ((d0, False), (d1, True)):      # crown, both sides of each fin
+                quads = [[rim[k], rim[(k + 1) % 4], hole[(k + 1) % 4], hole[k]] for k in range(4)] if open_ \
+                    else [rim]
+                for q in quads:
+                    q3 = [pt(x, dd, z) for x, z in (q[::-1] if flip else q)]
+                    u = [((x + 40) / U_M, strip_v(clad, min(1, max(0, (z - zc) / 24)))) for x, z in (q[::-1] if flip else q)]
+                    face(o, q3, None, u)
+            ruled(o, E(L, 0, d1), E(L, 0, d0), ph, ph + pk, clad, ph)       # fin edges
+            ruled(o, E(R, 0, d0), E(R, 0, d1), ph, ph + lo_, clad, ph)
+            face(o, [pt(L(pk), d0, pk), pt(R(lo_), d0, lo_), pt(R(lo_), d1, lo_), pt(L(pk), d1, pk)], grey)
+        # floors between the fins: slab edges and shaded glass
+        ruled(o, E(L, 1.2, D - T), E(L, 1.2, T), ph, ph + zc, SP["balc"], ph)
+        ruled(o, E(R, -1.2, T), E(R, -1.2, D - T), ph, ph + zc, SP["balc"], ph)
+        face(o, [pt(L(zc), T, zc), pt(R(zc), T, zc), pt(R(zc), D - T, zc), pt(L(zc), D - T, zc)], deck)
+        # gold slats up both sides of the crown and under its sloping top
+        g0, g1 = strip_v(SP["gold"], 0.05), strip_v(SP["gold"], 0.95)
+        gu = (D - 2 * T) / U_M
+        for q in ([(L(zc) + .5, zc), (L(pk) + .7, pk - 1.2)], [(R(zc) - .5, zc), (R(lo_) - .7, lo_ - 0.8)],
+                  [(L(pk) + .7, pk - 1.2), (R(lo_) - .7, lo_ - 0.8)]):
+            (xa, za), (xb, zb) = q
+            face(o, [pt(xa, D - T, za), pt(xa, T, za), pt(xb, T, zb), pt(xb, D - T, zb)], None,
+                 [(0, g0), (gu, g0), (gu, g1), (0, g1)])
+        # triangulated glass, standing proud of the outer fin
+        gl, gr = (lambda z: L(z) + 2.3), (lambda z: R(z) - 3.4)
+        G = 1.2
+        ruled(o, E(gl, 0, -G), E(gr, 0, -G), ph, ph + zg, SP["tri"], ph)
+        dark = Mat(c["glass"])
+        n = 5
+        for k in range(n):
+            za, zb = zg * k / n, zg * (k + 1) / n
+            face(o, [pt(gl(za), 0, za), pt(gl(za), -G, za), pt(gl(zb), -G, zb), pt(gl(zb), 0, zb)], dark)
+            face(o, [pt(gr(za), -G, za), pt(gr(za), 0, za), pt(gr(zb), 0, zb), pt(gr(zb), -G, zb)], dark)
+        face(o, [pt(gl(zg), -G, zg), pt(gr(zg), -G, zg), pt(gr(zg), 0, zg), pt(gl(zg), 0, zg)], grey)
+        xm = (gl(zg - 6) + gr(zg - 6)) / 2
+        sign_face(o, "cbk_glass", [pt(xm + dx, -G - 0.15, zg - dz)
+                                   for dx, dz in ((-5, 9.0), (5, 9.0), (5, 2.5), (-5, 2.5))])
+        # close up: projecting floor edges and the rooftop plant in the crown
+        o.near = True
+        for k in range(1, int(zc / 3.5) + 1):
+            z = 3.5 * k
+            for e, s_ in ((L, 1), (R, -1)):
+                x0, x1 = e(z) + 0.2 * s_, e(z) + 1.25 * s_
+                y0, y1 = (T, D - T) if s_ < 0 else (D - T, T)
+                face(o, [pt(x0, y0, z - 1.1), pt(x0, y1, z - 1.1), pt(x0, y1, z), pt(x0, y0, z)], deck)
+                face(o, [pt(x0, y0, z), pt(x0, y1, z), pt(x1, y1, z), pt(x1, y0, z)], deck)
+        xc = (hole[0][0] + hole[1][0]) / 2
+        for hw, z0, z1 in ((2.8, zc, zc + 5.0), (3.6, zc + 5.0, zc + 5.5), (2.4, zc + 7.5, zc + 8.0)):
+            Q = [at(xc - hw, 3.5), at(xc + hw, 3.5), at(xc + hw, D - 3.5), at(xc - hw, D - 3.5)]
+            solid_prism(o, Q if area2(Q) > 0 else Q[::-1], ph + z0, ph + z1, plant)
+        o.near = False
 
-    def ring(a0, a1, b0, b1):
-        R = [W(a0, b0), W(a1, b0), W(a1, b1), W(a0, b1)]
-        return R if area2(R) > 0 else R[::-1]
+    tower(1)
+    tower(-1)
 
-    # podium: grey base band, blue glass, grey parapet (3 x 4 quads + a roof)
-    ph = c.get("podium", 24.0)
-    R = ring(min(A), max(A), min(B), max(B))
+    # podium: grey bands and blue glass over the plot, a leaning frame with the name on the front
+    # and gold louvres on the left flank and the roof
+    H = [(p[0] - cx) * rt[0] + (p[1] - cn) * rt[1] for p in P]
+    V = [(p[0] - cx) * back[0] + (p[1] - cn) * back[1] for p in P]
+    x0, x1, d0, d1 = min(H), max(H), min(V), max(V)
+    pw = lambda x, d: (cx + rt[0] * x + back[0] * d, cn + rt[1] * x + back[1] * d)
+    def box_ring(m):
+        Q = [pw(x0 + m, d0 + m), pw(x1 - m, d0 + m), pw(x1 - m, d1 - m), pw(x0 + m, d1 - m)]
+        return Q if area2(Q) > 0 else Q[::-1]
+    inner, rim_, up = box_ring(1.5), box_ring(0.2), box_ring(3.0)
+    def glazed(Q, y0, y1, strip):
+        for k in range(4):
+            a, b_ = Q[k - 1], Q[k]
+            ruled(o, lambda y: a, lambda y: b_, y0, y1, strip, y0)
+    solid_walls(o, inner, -SINK, 0.3, deck)
+    glazed(inner, 0.3, 4.2, SHOPFRONT)
+    glazed(inner, 5.4, 16.0, SP["podium"])
+    glazed(up, 17.4, ph - 1.4, SP["podium"])
+    for Q, y0, y1 in ((rim_, 4.2, 5.4), (rim_, 16.0, 17.4), (box_ring(1.8), ph - 1.4, ph)):
+        solid_walls(o, Q, y0, y1, deck)
+        flat_cap(o, Q, y1, deck)
+        flat_cap(o, Q, y0, deck, up=False)
+    fx = lambda x, y: x - 6.0 * (y - 5) / 18                   # the frame leans left going up
+    pf = lambda x, y, d: (lambda q: (q[0], y, q[1]))(pw(fx(x, y), d0 + d))
+    fr = [(-9.0, 5.0), (13.0, 5.0), (13.0, ph - 0.5), (-9.0, ph - 0.5)]
+    fi = [(-7.2, 6.6), (11.2, 6.6), (11.2, ph - 2.1), (-7.2, ph - 2.1)]
     for k in range(4):
-        quad(R[k - 1], R[k], -SINK, 4.0, grey)
-        quad(R[k - 1], R[k], 4.0, ph - 1.5, Mat(c.get("podium_glass", c["glass"])))
-        quad(R[k - 1], R[k], ph - 1.5, ph, grey)
-    flat_cap(o, R, ph, grey)
-    # tower: two slabs
-    am, bm = c.get("off_a", 0.0), c.get("off_b", 0.0)
-    a0, a1 = am - c["tw"] / 2, am + c["tw"] / 2
-    b0, b1 = bm - c["td"] / 2, bm + c["td"] / 2
-    g = c["gap"] / 2
-    lo_, pk = c["low"], c["peak"]
-    for side in (-1, 1):                              # -1: low-a slab (west for axis 63), +1: other
-        ao, ai = (a0, am - g) if side < 0 else (a1, am + g)   # outer and inner (gap) edges
-        po, qo = (W(ao, b0), W(ao, b1)) if side < 0 else (W(ao, b1), W(ao, b0))
-        pi, qi = (W(ai, b1), W(ai, b0)) if side < 0 else (W(ai, b0), W(ai, b1))
-        quad(po, qo, ph, lo_, None)                   # outer face: cladding with balcony rows
-        quad(pi, qi, ph, pk, grey)                    # gap face: plain
-        for bb, sgn in ((b0, -1), (b1, 1)):           # end faces (normals along -ub / +ub)
-            p, q = (W(ao, bb), W(ai, bb)) if (sgn > 0) == (side < 0) else (W(ai, bb), W(ao, bb))
-            brg = math.degrees(math.atan2(ub[0] * sgn, ub[1] * sgn)) % 360
-            north = brg > 270 or brg < 45
-            quad(p, q, ph, lo_, glass if (side < 0 and north) else None)
-            tri = [W(ao, bb), W(ai, bb)]
-            us, vs = gold.uv(*tri[0])
-            nx, nn = ub[0] * sgn, ub[1] * sgn
-            o.tri(o.vert(tri[0][0], lo_, tri[0][1], nx, 0, nn, us, vs), o.vert(tri[1][0], lo_, tri[1][1], nx, 0, nn, us, vs),
-                  o.vert(tri[1][0], pk, tri[1][1], nx, 0, nn, us, vs))
-        Q = [W(ao, b0), W(ai, b0), W(ai, b1), W(ao, b1)]   # sloping top
-        us, vs = grey.uv(*Q[0])
-        o.quad(*[o.vert(q[0], y, q[1], 0, 1, 0, us, vs) for q, y in zip(Q, (lo_, pk, pk, lo_))])
-    return pk
+        j = (k + 1) % 4
+        face(o, [pf(*fr[k], -1.4), pf(*fr[j], -1.4), pf(*fi[j], -1.4), pf(*fi[k], -1.4)], deck)
+        face(o, [pf(*fr[j], -1.4), pf(*fr[k], -1.4), pf(*fr[k], 3.2), pf(*fr[j], 3.2)], deck)
+    v0, v1 = strip_v(SP["podium"], 0), strip_v(SP["podium"], 1)
+    face(o, [pf(*q, -0.6) for q in fi], None, [(0.0, v0), (18.4 / U_M, v0), (18.4 / U_M, v1), (0.0, v1)])
+    sign_face(o, "cbk_podium", [pf(-3.5, 9, -0.8), pf(7.5, 9, -0.8), pf(7.5, 18.5, -0.8), pf(-3.5, 18.5, -0.8)])
+    gv0, gv1 = strip_v(SP["gold"], 0.05), strip_v(SP["gold"], 0.95)
+    dm = (d0 + d1) / 2
+    q = [pw(x0 + 1.2, dm + 9), pw(x0 + 1.2, dm - 5)]
+    face(o, [(q[0][0], 5.4, q[0][1]), (q[1][0], 5.4, q[1][1]), (q[1][0], 16, q[1][1]), (q[0][0], 16, q[0][1])], None,
+         [(0, gv0), (14 / U_M, gv0), (14 / U_M, gv1), (0, gv1)])
+    for xa, xb in ((x0 + 3, ox - W / 2 - 4), (ox + W / 2 + 3, x1 - 3)):    # sloping roof louvres
+        xb = min(xb, xa + 7.0)
+        if xb - xa > 2.5:
+            q = [pw(xa, d0 + 6), pw(xb, d0 + 6), pw(xb, d1 - 8), pw(xa, d1 - 8)]
+            face(o, [(p_[0], y, p_[1]) for p_, y in zip(q, (ph + 3, ph + 3, ph + 1, ph + 1))], None,
+                 [(0, gv0), (0, gv1), (0.12, gv1), (0.12, gv0)])
+    return c["peak"]
 
 
 def build_prism(o, P, f):
-    """Prism Tower, low-poly: the footprint's rectangle in `tiers` stacked tiers whose corners turn
-    alternately -twist/+twist degrees, each face two flat triangles (diagonals alternating), so the
-    glass folds into the zig-zag facets of the real tower; a white open crown on top."""
+    """Prism Tower: the footprint's rectangle in `tiers` stacked tiers whose corners turn alternately
+    -twist/+twist degrees, each face two flat triangles (diagonals alternating), so the glass folds
+    into the zig-zag facets of the real tower; white frames along the folds close up, and an open
+    glass crown with a white rim."""
     c = f["spec"]["prism"]
     h = f["h"]
     ang, x0, x1, y0, y1 = min_rect(P)
@@ -1340,8 +1588,8 @@ def build_prism(o, P, f):
     hx, hy = (x1 - x0) / 2 * c.get("shrink", 0.94), (y1 - y0) / 2 * c.get("shrink", 0.94)
     corners = [(-hx, -hy), (hx, -hy), (hx, hy), (-hx, hy)]
 
-    def ring(rot):
-        cr, sr = math.cos(rot), math.sin(rot)
+    def ring(rot, k=1.0):
+        cr, sr = math.cos(rot) * k, math.sin(rot) * k
         out = []
         for u, v in corners:
             u, v = u * cr - v * sr + mx, u * sr + v * cr + my
@@ -1352,76 +1600,130 @@ def build_prism(o, P, f):
     top = h - c["crown"]
     n = c["tiers"]
     tw = math.radians(c["twist"])
-    rings = [ring(tw if k % 2 else -tw) for k in range(n + 1)]
     ys = [top * k / n for k in range(n + 1)]
+    rings = [ring(tw if k % 2 else -tw) for k in range(n + 1)]
+    strip = SP["prism"]
+    centre = (mx * ca - my * sa, mx * sa + my * ca)
 
-    def tri(a, b, cc, mat):
-        e1 = [b[i] - a[i] for i in range(3)]
-        e2 = [cc[i] - a[i] for i in range(3)]
-        nx, ny, nz = e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]
-        L = math.sqrt(nx * nx + ny * ny + nz * nz) or 1
-        us, vs = mat.uv(a[0], a[2])
-        o.tri(*[o.vert(p[0], p[1], p[2], nx / L, ny / L, -nz / L, us, vs) for p in (a, b, cc)])
+    def bar(a, b, w=0.55):          # flat white strip along a fold, just off the glass
+        m = [(a[i] + b[i]) / 2 for i in range(3)]
+        out = (m[0] - centre[0], 0.0, m[2] - centre[1])
+        L = math.hypot(out[0], out[2]) or 1
+        out = (out[0] / L, 0.0, out[2] / L)
+        d = [b[i] - a[i] for i in range(3)]
+        s_ = (out[1] * d[2] - out[2] * d[1], out[2] * d[0] - out[0] * d[2], out[0] * d[1] - out[1] * d[0])
+        L = math.sqrt(sum(v * v for v in s_)) or 1
+        s_ = [v / L * w / 2 for v in s_]
+        q = lambda p_, sg: tuple(p_[i] + out[i] * 0.18 + s_[i] * sg for i in range(3))
+        us, vs = frame.uv(0, 0)
+        ids = [o.vert(*p_, *out, us, vs) for p_ in (q(a, -1), q(b, -1), q(b, 1), q(a, 1))]
+        o.quad(*ids)
 
     solid_walls(o, rings[0], -SINK, 0.0, glass)          # below ground, for sloping terrain
     for k in range(n):
         A, B = rings[k], rings[k + 1]
         for j in range(4):
-            a0 = (A[j - 1][0], ys[k], A[j - 1][1]); a1 = (A[j][0], ys[k], A[j][1])
-            b0 = (B[j - 1][0], ys[k + 1], B[j - 1][1]); b1 = (B[j][0], ys[k + 1], B[j][1])
+            a0, a1 = (A[j - 1][0], ys[k], A[j - 1][1]), (A[j][0], ys[k], A[j][1])
+            b0, b1 = (B[j - 1][0], ys[k + 1], B[j - 1][1]), (B[j][0], ys[k + 1], B[j][1])
+            W = math.hypot(a1[0] - a0[0], a1[2] - a0[2]) / U_M
+            v0, v1, u0 = strip_v(strip, 0), strip_v(strip, 1), j * 0.2
+            A0, A1, B0, B1 = (u0, v0), (u0 + W, v0), (u0, v1), (u0 + W, v1)
             if k % 2:                                      # alternate the fold diagonal
-                tri(a0, a1, b1, glass); tri(a0, b1, b0, glass)
+                face(o, [a0, a1, b1], None, [A0, A1, B1])
+                face(o, [a0, b1, b0], None, [A0, B1, B0])
             else:
-                tri(a0, a1, b0, glass); tri(a1, b1, b0, glass)
-    solid_walls(o, rings[-1], top, h, frame)              # open white crown above the roof
-    flat_cap(o, rings[-1], top - 1.0, frame)
+                face(o, [a0, a1, b0], None, [A0, A1, B0])
+                face(o, [a1, b1, b0], None, [A1, B1, B0])
+            o.near = True
+            bar(a0, b1) if k % 2 else bar(a1, b0)
+            bar(a1, b1)
+            bar(b0, b1)
+            o.near = False
+    R = rings[-1]
+    flat_cap(o, R, top, frame)
+    for k in range(4):                                     # open crown: glass screen, white rim
+        a, b = R[k - 1], R[k]
+        ruled(o, lambda y: a, lambda y: b, top, h - 1.0, strip, top)
+    solid_walls(o, R, h - 1.0, h, frame)
     return h
 
 
 def build_tapered_glass(o, P, f):
-    """Low-poly tapered glass tower (Britam): each face one sloped panel of solid glass colour from
-    the footprint up to the outline scaled by `taper` at `h`; a blue glass V channel widening up
-    the middle of each wide face; a mast with an obstruction light."""
+    """Britam Tower: louvred bronze faces tapering to a small flat top; on every face two teal glass
+    channels rise from near the middle of the foot to the top corners; a lattice mast with rings."""
     c = f["spec"]["tapered"]
+    roof = c.get("roof", f["h"])
+    cx, cn = centroid(P)
+    tf = c["taper"]
+    vg, steel, dark = Mat(c["vglass"]), Mat(STEEL), Mat(tuple(v * 0.7 for v in c["colour"]))
+    k_at = lambda y: 1 + (tf - 1) * max(y, 0) / roof
+    solid_walls(o, P, -SINK, 0.0, dark)
+
+    def on(p, y):
+        k = k_at(y)
+        return cx + (p[0] - cx) * k, cn + (p[1] - cn) * k
+    for k in range(len(P)):
+        a, b = P[k - 1], P[k]
+        # floors: a shopfront storey, then the louvres
+        ruled(o, lambda y: on(a, y), lambda y: on(b, y), 0.0, BASE_H, SHOPFRONT, 0.0)
+        ruled(o, lambda y: on(a, y), lambda y: on(b, y), BASE_H, roof, SP["bronze"], 0.0)
+        L = math.hypot(b[0] - a[0], b[1] - a[1])
+        if L < c.get("v_min", 15.0):
+            continue
+        nx, nn = (b[1] - a[1]) / L, -(b[0] - a[0]) / L
+        def onf(t, y):
+            p = on((a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t), y)
+            return p[0] + nx * 0.3, y, p[1] + nn * 0.3
+        w0, w1 = 1.3 / L, 1.3 / (L * tf)                  # channel ~1.3 m wide top and bottom
+        for t0, t1 in ((0.46, 0.05), (0.54, 0.95)):
+            face(o, [onf(t0 - w0, 6), onf(t0 + w0, 6), onf(t1 + w1, roof - 1), onf(t1 - w1, roof - 1)], vg)
+    T = [on(p, roof) for p in P]
+    solid_walls(o, T, roof, roof + 1.5, dark)
+    flat_cap(o, T, roof + 0.2, dark)
+    y = roof
+    for r_, frac in ((1.1, 0.45), (0.6, 0.85), (0.25, 1.0)):     # stepped mast
+        solid_walls(o, circle(cx, cn, r_, 4), y, roof + c["mast"] * frac, steel)
+        y = roof + c["mast"] * frac
+    o.near = True
+    for fr_, r_ in ((0.2, 2.6), (0.36, 2.3), (0.52, 2.0), (0.68, 1.6)):
+        solid_walls(o, circle(cx, cn, r_, 8), roof + c["mast"] * fr_, roof + c["mast"] * fr_ + 0.5, steel)
+    o.near = False
+    o.obs(cx, roof + c["mast"] + 0.5, cn)
+    return roof + c["mast"]
+
+
+def build_bunge(o, P, f):
+    """Bunge Tower (street view from the Expressway): two curved dark bronze glass flanks around
+    brown stone piers, sides swelling slightly at mid-height, the piers rising above a roof that
+    steps up to them, and a lattice mast."""
+    c = f["spec"]["bunge"]
     h = f["h"]
     cx, cn = centroid(P)
-    T = [(cx + (p[0] - cx) * c["taper"], cn + (p[1] - cn) * c["taper"]) for p in P]
-    glass, vg, steel = Mat(c["colour"]), Mat(c["vglass"]), Mat(STEEL)
-
-    def put(p, nrm, mat):
-        us, vs = mat.uv(0, 0)
-        return o.vert(p[0], p[1], p[2], nrm[0], nrm[1], nrm[2], us, vs)
-
+    bulge = lambda y: 0.94 + 0.09 * math.sin(math.pi * min(1, max(0, y / h) * 0.8 + 0.12))
+    on = lambda p, y: (cx + (p[0] - cx) * bulge(y), cn + (p[1] - cn) * bulge(y))
+    stone = [math.hypot(P[k][0] - P[k - 1][0], P[k][1] - P[k - 1][1]) < c["pier"] and
+             _notched(P, k) for k in range(len(P))]
     for k in range(len(P)):
-        a, b, ta, tb = P[k - 1], P[k], T[k - 1], T[k]
-        A, B = (a[0], -SINK, a[1]), (b[0], -SINK, b[1])
-        TA, TB = (ta[0], h, ta[1]), (tb[0], h, tb[1])
-        e1 = [B[i] - A[i] for i in range(3)]
-        e2 = [TA[i] - A[i] for i in range(3)]
-        nx, ny, nz = e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]
-        L = math.sqrt(nx * nx + ny * ny + nz * nz) or 1
-        nrm = (-nx / L, -ny / L, -nz / L)        # outward (CCW outline, OBJ z = -north)
-        if nrm[1] < -0.5:
-            nrm = tuple(-v for v in nrm)
-        o.quad(put(A, nrm, glass), put(B, nrm, glass), put(TB, nrm, glass), put(TA, nrm, glass))
-        if math.hypot(b[0] - a[0], b[1] - a[1]) < c.get("v_min", 15.0):
-            continue
-        # V channel: narrow at the foot, wide at the top, slightly proud of the face
-        off = 0.25
+        a, b = P[k - 1], P[k]
+        solid_walls(o, [on(a, 0), on(b, 0)], -SINK, 0, Mat(f["wall"]))
+        ruled(o, lambda y: on(a, y), lambda y: on(b, y), 0.0, h, SP[c["strips"][0 if stone[k] else 1]], 0.0)
+    T = [on(p, h) for p in P]
+    flat_cap(o, T, h, Mat(c["roof"]))
+    top = [(cx + (p[0] - cx) * 0.45, cn + (p[1] - cn) * 0.45) for p in T]
+    solid_prism(o, top, h, h + 6, Mat(f["wall"]))
+    for r_, y0, y1 in ((1.0, h + 6, h + 14), (0.45, h + 14, h + 20)):
+        solid_walls(o, circle(cx, cn, r_, 4), y0, y1, Mat(STEEL))
+    o.obs(cx, h + 20.5, cn)
+    return h + 6
 
-        def on_face(s_, t_):
-            lo = (a[0] + (b[0] - a[0]) * s_, a[1] + (b[1] - a[1]) * s_)
-            hi = (ta[0] + (tb[0] - ta[0]) * s_, ta[1] + (tb[1] - ta[1]) * s_)
-            x, n_ = lo[0] + (hi[0] - lo[0]) * t_, lo[1] + (hi[1] - lo[1]) * t_
-            return (x + nrm[0] * off, -SINK + (h + SINK) * t_ + nrm[1] * off, n_ - nrm[2] * off)
-        v = [on_face(0.47, 0.06), on_face(0.53, 0.06), on_face(0.5 + c["v_top"] / 2, 0.985), on_face(0.5 - c["v_top"] / 2, 0.985)]
-        o.quad(*[put(p, nrm, vg) for p in v])
-    flat_cap(o, T, h, glass)
-    mast = [(cx + 0.8 * math.cos(t), cn + 0.8 * math.sin(t)) for t in [2 * math.pi * k / 4 for k in range(4)]]
-    solid_walls(o, mast, h, h + c["mast"] - 2, steel)
-    apex_roof(o, mast, h + c["mast"] - 2, h + c["mast"], steel)
-    o.obs(cx, h + c["mast"] + 0.5, cn)
-    return h + c["mast"]
+
+def _notched(P, k):
+    """edge k of P lies in the re-entrant piers rather than on the hull of the plan"""
+    from shapely.geometry import Point, Polygon
+    hull = Polygon(P).convex_hull.exterior
+    a, b = P[k - 1], P[k]
+    m = Point((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)
+    return hull.distance(m) > 1.0 or any(hull.distance(Point(p)) > 1.5 for p in (a, b))
 
 
 def build_core(o, P, f):
@@ -1437,6 +1739,8 @@ def build_core(o, P, f):
         return build_prism(o, P, f)
     if sp.get("tapered"):
         return build_tapered_glass(o, P, f)
+    if sp.get("bunge"):
+        return build_bunge(o, P, f)
     h, roof = f["h"], roof_mat(f)
     H = holes_local(f)
     if sp.get("gable"):
@@ -1445,8 +1749,23 @@ def build_core(o, P, f):
             u = wall_band(o, P[k - 1], P[k], -SINK, h, f["strip"], u)
         top = gable_roof(o, P, h, sp["gable"], Mat(f["wall"]), roof)
     else:
-        walls_and_cap(o, P, H, -SINK, h, f["strip"], roof)
+        walls_and_cap(o, P, H, f["minh"] if f["minh"] > 0 else -SINK, h, f["strip"], roof)
         top = h
+    if "flare" in sp:               # oversailing roof slab, on an open top storey if `open` is set
+        out, th, gap, col = sp["flare"]
+        cx, cn = centroid(P)
+        r_ = math.sqrt(abs(area2(P)) / math.pi)
+        big = [(cx + (p[0] - cx) * (1 + out / r_), cn + (p[1] - cn) * (1 + out / r_)) for p in P]
+        if gap:
+            solid_walls(o, [(cx + (p[0] - cx) * 0.8, cn + (p[1] - cn) * 0.8) for p in P], h, h + gap, Mat((70, 74, 78)))
+            o.near = True
+            for p in P[::2]:
+                solid_walls(o, circle(p[0] * 0.97 + cx * 0.03, p[1] * 0.97 + cn * 0.03, 0.45, 4), h, h + gap, Mat(col))
+            o.near = False
+        solid_walls(o, big, h + gap, h + gap + th, Mat(col))
+        flat_cap(o, big, h + gap + th, Mat(col))
+        flat_cap(o, big, h + gap, Mat(col), up=False)
+        top = h + gap + th
     for c in sp.get("colonnades", []):
         colonnade(o, P, c)
     if "bands" in sp:               # full-height glass band down the middle of each face
@@ -1498,6 +1817,24 @@ if os.path.exists(f"{OSM}/kasongo.json"):
             pts.append((lo0 + x / kx, la0 + n / M_LAT))
         features.append(dict(id="talanta", pts=pts, t={}, kind="stadium", name="Talanta Stadium",
                              h=38.0, minh=0, inner=0.50, talanta=True))
+
+
+def sign_image(key, lines, bg, fg, w=128, h=64):
+    """A sign as a small atlas image (call before atlas.pack())."""
+    from PIL import ImageFont
+    k = 4
+    im = Image.new("RGB", (w * k, h * k), bg)
+    d = ImageDraw.Draw(im)
+    size = int(h * k / len(lines) * 0.86)
+    while size > 8:
+        font = ImageFont.load_default(size)
+        if max(d.textlength(t, font=font) for t in lines) < w * k * 0.94:
+            break
+        size -= 2
+    for i, t in enumerate(lines):
+        d.text((w * k / 2, h * k * (i + 0.5) / len(lines)), t, fill=fg, font=font, anchor="mm",
+               stroke_width=k // 2, stroke_fill=fg)
+    atlas.add_img(key, np.asarray(im.resize((w, h), Image.LANCZOS)))
 
 
 def point_feature(fid, lon, lat, kind, name, h, r=2.0):
@@ -1638,19 +1975,46 @@ spread_colours([f for f in tall if f["glass"]], 1.2, 1.4)
 # the facade sample at the silos is dominated by the red roof; the bin bottoms visible in
 # the imagery are pale grey concrete
 silo_wall = (208, 205, 196)
-punch_X = [f["wall"] for f in bld if not f["glass"]]
+RESI = re.compile(r"apartment|residen|homes|suites|court|heights|garden|oak|villa|hill|park", re.I)
+
+
+def facade_style(f):
+    b, name = (f["t"].get("building") or "").lower(), f.get("name") or f["t"].get("name") or ""
+    if f.get("spec", {}).get("style"):
+        return f["spec"]["style"]
+    if f.get("core") or f["h"] < 25 or f["kind"] == "stadium":
+        return "punch"
+    if b in ("apartments", "residential", "hotel") or RESI.search(name):
+        return "resi"
+    if b in ("commercial", "office", "government", "government_office", "retail") or f["h"] >= 75:
+        return "office"
+    return ("resi", "office", "punch")[int(hashlib.md5(str(f["id"]).encode()).hexdigest(), 16) % 3]
+
+
 glass_X = [f["wall"] for f in bld if f["glass"]] or [(90, 110, 125)]
 # colour weight: tall towers, and named core landmarks as if 100 m, get the most faithful strips
 weight = lambda f: max(100.0 if f.get("core") else f["h"], 8) ** 1.5
-PUNCH_C = kmeans(punch_X, N_PUNCH, [weight(f) for f in bld if not f["glass"]])
-PUNCH_C = PUNCH_C[np.argsort(PUNCH_C @ np.array([0.3, 0.59, 0.11], np.float32))]
+PUNCH = []                                   # (style, colour) per strip
+for st, k in N_STYLE.items():
+    G = [f for f in bld if not f["glass"] and facade_style(f) == st]
+    # named landmarks keep their exact colour (one strip per distinct one), the rest share
+    own = []
+    for f in sorted((f for f in G if f.get("spec") or f["id"] in WALL_FIX), key=weight, reverse=True):
+        c = np.array(f["wall"], np.float32)
+        if len(own) < k // 2 and all(np.abs(c - q).max() > 14 for q in own):
+            own.append(c)
+    rest = [f for f in G if not any(np.abs(np.array(f["wall"]) - q).max() <= 14 for q in own)]
+    C = kmeans([f["wall"] for f in rest], k - len(own), [weight(f) for f in rest])
+    C = np.vstack([np.array(own, np.float32).reshape(-1, 3), C])
+    for f in G:
+        f["strip"] = len(PUNCH) + int(np.argmin(((C - np.array(f["wall"])) ** 2).sum(1)))
+    PUNCH += [(st, tuple(c)) for c in C]
 GLASS_C = kmeans(glass_X, N_GLASS, [max(f["h"], 8) ** 1.5 for f in bld if f["glass"]] or None)
-i = j = 0
 for f in bld:
     if f["glass"]:
         f["strip"] = N_PUNCH + int(np.argmin(((GLASS_C - np.array(f["wall"])) ** 2).sum(1)))
-    else:
-        f["strip"] = int(np.argmin(((PUNCH_C - np.array(f["wall"])) ** 2).sum(1)))
+    if f.get("spec", {}).get("strip"):       # a landmark's own facade
+        f["strip"] = SP[f["spec"]["strip"]]
     kind, val = f["roof"]
     if kind == "img":
         arr, mask, origin = val
@@ -1668,15 +2032,18 @@ for f in features:
             f["roof_img"] = (atlas.add_img(("img", f["id"]), val[0]), val[2])
         else:
             atlas.swatch(val)
-atlas.facades([tuple(c) for c in PUNCH_C], [tuple(c) for c in GLASS_C], silo_wall)
+atlas.facades(PUNCH, [tuple(c) for c in GLASS_C], silo_wall)
 # fixed swatches used by masts, markers, stadium furniture
 RED, WHITE, BLACK, STEEL = (178, 40, 36), (238, 238, 232), (28, 28, 28), (120, 122, 124)
+SEATS = (150, 92, 86)
 SILO_CAP = (140, 150, 142)             # grey-green roof cap edge seen in street view
 BRICK = (176, 112, 78)                 # Ndula seed plant brick walls (street view)
-for c in (RED, WHITE, BLACK, STEEL, PLANT, tuple(v * 0.82 for v in PLANT), (150, 152, 150), silo_wall, SILO_CAP, BRICK):
+for c in (RED, WHITE, BLACK, STEEL, PLANT, SEATS, (150, 146, 138), (92, 96, 104), tuple(v * 0.82 for v in PLANT), (150, 152, 150), silo_wall, SILO_CAP, BRICK):
     atlas.swatch(c)
 for c in DETAIL_COLOURS():
     atlas.swatch(c)
+sign_image("cbk_glass", ["CBK", "PENSION", "TOWERS"], (44, 78, 98), (214, 164, 70))
+sign_image("cbk_podium", ["CBK", "PENSION", "TOWERS"], (62, 98, 136), (214, 164, 70))
 scale = atlas.pack()
 print(f"atlas: {len(atlas.items)} items, roof imagery scale {scale:.2f} "
       f"({MPP / scale:.2f} m/px)")
@@ -1801,6 +2168,9 @@ def build_talanta(o, P, f):
         for i in range(seg):
             th = 2 * math.pi * i / seg
             x, y = w / 2 * math.cos(th), hh / 2 * math.sin(th)
+            if seg > 8:                   # shields: a pointed leaf, not an oval
+                y = hh / 2 * math.sin(th) * (0.72 + 0.28 * math.sin(th) ** 2)
+                x = w / 2 * math.copysign(1 - (2 * y / hh) ** 2, math.cos(th)) if abs(math.cos(th)) > 1e-6 else 0
             ring_ids.append(o.vert(base[0] + t[0] * x, yc + y, base[1] + t[1] * x, nr[0], 0, nr[1], mu, mv))
         for i in range(seg):
             o.tri(c, ring_ids[i], ring_ids[(i + 1) % seg])
@@ -1817,8 +2187,8 @@ def build_talanta(o, P, f):
     yc = h * 0.5
     for deg in range(0, 360, 45):
         u = u_at_bearing(deg)
-        ellipse(u, yc, 14.0, 30.0, 1.0, black)
-        ellipse(u, yc, 9.5, 28.0, 1.3, red)
+        ellipse(u, yc, 17.0, 34.0, 1.0, black)
+        ellipse(u, yc, 12.0, 34.0, 1.3, red)
         bar(u, yc - 12.0, yc + 12.0, 1.1, 1.6, white)
         ellipse(u, yc, 3.0, 3.0, 1.7, white, seg=8)
     return h + 7.0
@@ -1856,6 +2226,26 @@ def build_stadium(o, P, f):
     inner_cw = inner[::-1]
     for k in range(len(inner_cw)):   # pitch-side wall (faces inwards)
         u = wall_band(o, inner_cw[k - 1], inner_cw[k], -SINK, 4, s, u)
+    if f.get("roofed"):
+        # the imagery on the stands above is really their roof seen from above: put it on a canopy
+        # over them (all round at Kasarani, the west stand at Nyayo) with plain seats below
+        lo_b, hi_b, y_out, y_in = f["roofed"]
+        steel, roof = Mat(STEEL), roof_mat(f)
+        tx = Mat((92, 96, 104))          # seats in the roof's shade
+        for k in range(len(P)):
+            a, b, ia, ib = P[k - 1], P[k], inner[k - 1], inner[k]
+            brg = math.degrees(math.atan2(b[1] - a[1], -(b[0] - a[0]))) % 360    # outward normal
+            if not lo_b <= brg <= hi_b:
+                continue
+            top_ = [(a[0], y_out, a[1]), (b[0], y_out, b[1]), (ib[0], y_in, ib[1]), (ia[0], y_in, ia[1])]
+            face(o, top_, roof)
+            ma, mb = [((p[0] + q[0]) / 2, (p[1] + q[1]) / 2) for p, q in ((a, ia), (b, ib))]
+            ym = (h + 4) / 2 + 0.3                  # two tiers of seats
+            face(o, [(p[0], y, p[1]) for p, y in zip((a, b, mb, ma), (h + .3, h + .3, ym, ym))], tx)
+            face(o, [(p[0], y, p[1]) for p, y in zip((ma, mb, ib, ia), (ym, ym, 4.3, 4.3))], Mat(SEATS if "Nyayo" in f["name"] else (150, 146, 138)))
+            face(o, [(ib[0], y_in - 1.2, ib[1]), (ia[0], y_in - 1.2, ia[1]), (ia[0], y_in, ia[1]), (ib[0], y_in, ib[1])], steel)
+            solid_walls(o, circle(a[0], a[1], 0.6, 4), h, y_out, steel)
+            solid_walls(o, [a, b], y_out - 1.5, y_out, steel)
     if f.get("canopy"):
         # roof canopy ring over the stands, lights along its inner edge aimed at the pitch
         white = Mat(WHITE)
@@ -1938,6 +2328,8 @@ def build_silos(o, P, f):
     for i in range(nu):
         for j in range(nv):
             cx, cn = world(ou + i * D, ov + j * D)
+            if 0 < i < nu - 1 and 0 < j < nv - 1:
+                continue                          # hidden inside the block
             circ = [(cx + 4.55 * math.cos(t), cn + 4.55 * math.sin(t)) for t in
                     [2 * math.pi * k / 16 for k in range(16)]]
             solid_walls(o, circ, -SINK, h - 1, concrete)
@@ -1969,9 +2361,11 @@ for key, fs in sorted(clusters.items()):
     Ctx.set(lon0, lat0)
     o = Obj()
     tallest = (0, None, None)
+    near_starts = []     # same for its near-only details in o.near_i
     starts = []          # each building's first index in o.i (it ends where the next starts)
     for f in fs:
         starts.append((f, len(o.i)))
+        near_starts.append(len(o.near_i))
         P = to_local(f["pts"], lon0, lat0)
         if len(P) < 3 or abs(area2(P)) < 0.5:
             continue
@@ -2053,6 +2447,8 @@ for key, fs in sorted(clusters.items()):
     name = f"{key}.obj"
     o.write(f"{OUT}/objects/{name}", TEX_NAME, LIT_NAME)
     ends = [i0 for _, i0 in starts[1:]] + [len(o.i)]
+    base = len(o.i)      # details follow the buildings in the file
+    near = [((base + a) // 3, (base + b) // 3) for a, b in zip(near_starts, near_starts[1:] + [len(o.near_i)])]
     def where(f):        # footprint centroid and radius, for the viewer and tools/fetch_photos.py
         lo, la = centroid(f["pts"])
         kx = 111320.0 * math.cos(math.radians(la))
@@ -2060,10 +2456,10 @@ for key, fs in sorted(clusters.items()):
         return dict(lat=round(la, 6), lon=round(lo, 6), r=round(r, 1))
     feature_index[f"objects/{name}"] = [
         dict(id=str(f["id"]), name=f.get("rel_name") or f.get("name") or f.get("site") or "",
-             kind=f["kind"], h=round(f["h"], 1), tri0=i0 // 3, tri1=i1 // 3, **where(f),
+             kind=f["kind"], h=round(f["h"], 1), tri0=i0 // 3, tri1=i1 // 3, near=nr, **where(f),
              wall=[round(c) for c in f["wall"]] if f.get("wall") else None, glass=bool(f.get("glass")),
              spec=f.get("spec") or None, edited=str(f["id"]) in OVERRIDES)
-        for (f, i0), i1 in zip(starts, ends) if i1 > i0]
+        for (f, i0), i1, nr in zip(starts, ends, near) if i1 > i0]
     dsf_objs.append((f"objects/{name}", lon0, lat0, 0.0))
     for f in fs:
         lons, lats = [p[0] for p in f["pts"]], [p[1] for p in f["pts"]]
@@ -2385,6 +2781,6 @@ json.dump(feature_index, open(f"{OUT}/features.json", "w"))
 # colour decisions, for checking against the imagery
 with open(f"{OUT}/colours.json", "w") as f:
     json.dump([dict(id=str(b["id"]), name=b.get("name", ""), h=b["h"], pts=b["pts"], shift=b.get("shift"), roof_img="roof_img" in b, wall=b["wall"], wall_raw=b.get("wall_raw"), glass=b["glass"],
-                    strip=b["strip"], strip_rgb=[float(c) for c in (PUNCH_C if b["strip"] < N_PUNCH else GLASS_C)
-                                                 [b["strip"] % N_PUNCH if b["strip"] < N_PUNCH else b["strip"] - N_PUNCH]])
+                    strip=b["strip"], strip_rgb=[float(c) for c in (PUNCH[b["strip"]][1] if b["strip"] < N_PUNCH else
+                                                  GLASS_C[b["strip"] - N_PUNCH] if b["strip"] < BINS else b["wall"])])
                for b in bld], f)

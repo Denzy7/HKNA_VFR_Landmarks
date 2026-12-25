@@ -302,7 +302,7 @@ let sel = { mesh: null, feat: null };
 let removed = new Set(), notes = {}, canEdit = false;
 let buildings = [];          // every building: { mesh, feat, box, verts }
 
-// X-Plane OBJ8: VT x y z nx ny nz u v, IDX10/IDX, one TRIS range (as written by build.py)
+// X-Plane OBJ8: VT x y z nx ny nz u v, IDX10/IDX; buildings first, then near-LOD details (as written by build.py)
 function parseObj(text) {
   const v = [], idx = [];
   for (const line of text.split("\n")) {
@@ -1110,7 +1110,8 @@ renderer.domElement.addEventListener("pointerup", (e) => {
   ray.setFromCamera(new THREE.Vector2(e.clientX / innerWidth * 2 - 1, -(e.clientY / innerHeight) * 2 + 1), camera);
   const hit = ray.intersectObjects(world.children, false)[0];
   if (!hit) return select(null);
-  const f = e.shiftKey ? null : hit.object.userData.feats.find((x) => hit.faceIndex >= x.tri0 && hit.faceIndex < x.tri1);
+  const f = e.shiftKey ? null : hit.object.userData.feats.find((x) => (hit.faceIndex >= x.tri0 && hit.faceIndex < x.tri1) ||
+    (x.near && hit.faceIndex >= x.near[0] && hit.faceIndex < x.near[1]));   // near: its close-range details
   select(hit.object, f || null);
 });
 
